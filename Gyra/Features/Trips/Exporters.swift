@@ -14,9 +14,11 @@ enum Exporters {
 
         """
         var gap = false, started = false
+        var previous: Double?
         for p in SharedRoutePrivacy.filtered(trip.samples, home: SettingsStore.load().home) {
             guard let la = p.lat, let lo = p.lon else { gap = started; continue }
-            if gap { s += "</trkseg><trkseg>"; gap = false }
+            if started && (gap || p.segmentStart == true || p.t - (previous ?? p.t) > 3) { s += "</trkseg><trkseg>"; gap = false }
+            previous = p.t
             started = true
             s += "<trkpt lat=\"\(la)\" lon=\"\(lo)\"><time>\(iso.string(from: trip.start.addingTimeInterval(p.t)))</time></trkpt>\n"
         }
@@ -24,15 +26,29 @@ enum Exporters {
         return write(s, name: "\(fileName(trip)).gpx")
     }
 
-    static func csv(_ trip: Trip) -> URL? {
-        var s = "t_s,speed_kmh,pwm_pct,voltage_v,current_a,lat,lon,battery_pct,temperature_C,altitude_m\n"
+    static func csv(_ trip: Trip, locationFree: Bool = false) -> URL? {
+        var s = "t_s,speed_kmh,pwm_pct,voltage_v,current_a,lat,lon,battery_pct,temperature_C,altitude_m,gps_kmh,power_w,margin_pct,cell_gap_mv,pack_max_C,segment_start\n"
         for p in SharedRoutePrivacy.filtered(trip.samples, home: SettingsStore.load().home) {
-            let fields: [Double?] = [p.t, p.speed, p.measuredPWM == true ? p.pwm : nil, p.voltage,
-                                     p.currentKnown == true ? p.current : nil, p.lat, p.lon, p.battery,
-                                     p.temperature, p.lat == nil ? nil : p.altitude]
+            let geo = !locationFree && p.lat != nil && p.lon != nil
+            var fields: [Double?] = [p.t, p.speed, p.measuredPWM == true ? p.pwm : nil, p.voltage,
+                                      p.currentKnown == true ? p.current : nil]
+            fields += [geo ? p.lat : nil, geo ? p.lon : nil, p.battery, p.temperature, geo ? p.altitude : nil]
+            fields += [geo ? p.gpsSpeed : nil, p.measuredPower, p.measuredPWM == true ? 100 - p.pwm : nil,
+                       p.cellGap, p.packTemperature, p.segmentStart == true ? 1.0 : 0.0]
             s += fields.map { value in value.map { String($0) } ?? "" }.joined(separator: ",") + "\n"
         }
-        return write(s, name: "\(fileName(trip)).csv")
+        let name = locationFree ? "Gyra_telemetry_\(UUID().uuidString)" : fileName(trip)
+        return write(s, name: name + ".csv")
+    }
+
+    static func charges(_ rows: [ChargeEntry]) -> URL? {
+        var text = "start_utc,end_utc,start_pct,end_pct,energy_wh,peak_w,eur_kwh,cost_eur\n"
+        let iso = ISO8601DateFormatter()
+        for row in rows {
+            let numbers = [row.initial, row.final, row.energy, row.peak, row.price, row.cost].map { String($0) }
+            text += ([iso.string(from: row.start), iso.string(from: row.end)] + numbers).joined(separator: ",") + "\n"
+        }
+        return write(text, name: "Gyra_charges_\(UUID().uuidString).csv")
     }
 
     private static func fileName(_ trip: Trip) -> String {
@@ -60,7 +76,10 @@ enum TelemetryVideo {
         let samples = trip.samples
         guard let last = samples.last, last.t.isFinite, last.t >= 0, last.t <= 86400 else { return nil }
         let safe = SharedRoutePrivacy.filtered(samples, home: SettingsStore.load().home)
-        let drawing = TraceDrawing(safe.map { $0.fix?.coordinate })
+        let drawing = TraceDrawing(safe.indices.map { index in
+            let gap = index > 0 && safe[index].t - safe[index - 1].t > 3
+            return gap || safe[index].segmentStart == true ? nil : safe[index].fix?.coordinate
+        })
         let url = FileManager.default.temporaryDirectory.appendingPathComponent("Gyra_telemetrie_\(UUID().uuidString).mov")
         var completed = false
         defer { if !completed { try? FileManager.default.removeItem(at: url) } }
@@ -89,7 +108,7 @@ enum TelemetryVideo {
             let j = min(samples.count - 1, i + 1)
             let a = samples[i], b = samples[j]
             let dt = b.t - a.t
-            let k = dt > 0 && dt <= 3 ? min(1, max(0, (time - a.t) / dt)) : 0
+            let k = b.segmentStart != true && dt > 0 && dt <= 3 ? min(1, max(0, (time - a.t) / dt)) : 0
             let speed = a.speed + (b.speed - a.speed) * k
             let pwm = a.pwm + (b.pwm - a.pwm) * k
             let live = time >= a.t && (dt <= 3 || time - a.t < 1)

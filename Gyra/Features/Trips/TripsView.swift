@@ -28,6 +28,7 @@ struct TripsView: View {
                         }
                     }
                 }
+                TripRecordingControls()
                 tripList
             } else { incidentList }
         }
@@ -160,11 +161,15 @@ struct RouteThumb: View {
             var p = Path()
             let offX: CGFloat = (span - (maxX - minX)) * k / 2
             let offY: CGFloat = (span - (maxY - minY)) * k / 2
-            for (i, q) in pts.enumerated() {
+            for range in TripSample.sections(samples) {
+                for i in range {
+                guard let lat = samples[i].lat, let lon = samples[i].lon else { continue }
+                let q = CGPoint(x: lon, y: -lat)
                 let x: CGFloat = pad + (q.x - minX) * k + offX
                 let y: CGFloat = pad + (q.y - minY) * k + offY
                 let pt = CGPoint(x: x, y: y)
-                if i == 0 { p.move(to: pt) } else { p.addLine(to: pt) }
+                if i == range.lowerBound { p.move(to: pt) } else { p.addLine(to: pt) }
+                }
             }
             ctx.stroke(p, with: .color(color), style: .init(lineWidth: 3, lineCap: .round, lineJoin: .round))
         }
@@ -181,6 +186,7 @@ struct TripDetailView: View {
     @State private var exportFailed = false
     @State private var gpx: URL?
     @State private var csv: URL?
+    @State private var privateCSV: URL?
     @State private var replay: Double? = nil
     @State private var camera: MapCameraPosition = .automatic
     @State private var replayTask: Task<Void, Never>?
@@ -214,7 +220,7 @@ struct TripDetailView: View {
         }
         .navigationBarTitleDisplayMode(.inline)
         .onAppear { cached = samples }
-        .onDisappear { movieTask?.cancel(); replayTask?.cancel(); replay = nil; gpx = nil; csv = nil }
+        .onDisappear { movieTask?.cancel(); replayTask?.cancel(); replay = nil; gpx = nil; csv = nil; privateCSV = nil }
     }
 
     private func routeMap(_ s: [TripSample]) -> some View {
@@ -223,11 +229,15 @@ struct TripDetailView: View {
         let idx = replayIndex(s).flatMap { geo.firstIndex(of: $0) }
         // Pendant le rejeu, la caméra suit le point (zoom rapproché) ; le tracé déjà parcouru est mis en évidence.
         return Map(position: $camera, interactionModes: replay == nil ? [.pan, .zoom] : []) {
-            MapPolyline(coordinates: coords).stroke(Theme.cyan.opacity(idx == nil ? 1 : 0.35), style: .init(lineWidth: 5, lineCap: .round, lineJoin: .round))
-            if let idx, coords.indices.contains(idx) {
-                if idx > 0 {
-                    MapPolyline(coordinates: Array(coords[0...idx])).stroke(Theme.cyan, style: .init(lineWidth: 6, lineCap: .round, lineJoin: .round))
+            ForEach(TripSample.sections(s), id: \.self) { range in
+                let line = s[range].compactMap { MapScreen.coord($0) }
+                MapPolyline(coordinates: line).stroke(Theme.cyan.opacity(idx == nil ? 1 : 0.35), style: .init(lineWidth: 5, lineCap: .round, lineJoin: .round))
+                if let idx, geo[idx] > range.lowerBound {
+                    let end = min(geo[idx] + 1, range.upperBound)
+                    MapPolyline(coordinates: s[range.lowerBound..<end].compactMap { MapScreen.coord($0) }).stroke(Theme.cyan, style: .init(lineWidth: 6, lineCap: .round, lineJoin: .round))
                 }
+            }
+            if let idx, coords.indices.contains(idx) {
                 Annotation("", coordinate: coords[idx]) {
                     VStack(spacing: 3) {
                         if let v = replaySpeed(s) {
@@ -408,6 +418,16 @@ struct TripDetailView: View {
                     }.buttonStyle(.gyraSecondary).gridCellColumns(2)
                 }
             }
+            GridRow {
+                if let privateCSV {
+                    ShareLink(item: privateCSV) { Label("CSV sans localisation", systemImage: "square.and.arrow.up") }.buttonStyle(.gyraSecondary).gridCellColumns(2)
+                } else {
+                    Button("Préparer le CSV sans localisation") {
+                        privateCSV = Exporters.csv(trip, locationFree: true)
+                        exportFailed = privateCSV == nil
+                    }.buttonStyle(.gyraSecondary).gridCellColumns(2)
+                }
+            }
             if movieFailed { Text("Export vidéo impossible. Vérifie le stockage disponible.") }
             if exportFailed { Text("Création des fichiers impossible. Vérifie le stockage disponible.") }
             if let exportURL {
@@ -565,7 +585,53 @@ private struct ReplayReadings: View {
             if point.currentKnown == true { Text(nf(point.current, 1) + " A") }
             if let value = point.battery { Text("🔋 \(nf(value)) %") }
             if let value = point.temperature { Text(nf(value, 1) + " °C") }
+            if let value = point.gpsSpeed { Text("GPS \(nf(value, 1)) km/h") }
+            if let value = point.measuredPower { Text("\(nf(value)) W") }
+            if let value = point.cellGap { Text("Δ \(nf(value)) mV") }
+            if let value = point.packTemperature { Text("BMS \(nf(value, 1)) °C") }
             if let value = point.altitude { Text(nf(value) + " m") }
         }.monospacedDigit().padding().pane()
+    }
+}
+
+private struct TripRecordingControls: View {
+    @Environment(AppState.self) private var app
+    @AppStorage("trip.manualOnly") private var manualOnly = false
+    @AppStorage("trip.stopMinutes") private var minutes = 3
+    @State private var ending = false
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            if app.recorder.isRecording {
+                let paused = app.recorder.paused
+                Label(paused ? "Trajet en pause" : "Enregistrement en cours", systemImage: paused ? "pause.circle" : "record.circle")
+                    .foregroundStyle(paused ? Theme.warn : Theme.cyan)
+                HStack {
+                    Button(paused ? "Reprendre" : "Pause") { app.recorder.setPaused(!paused) }
+                        .buttonStyle(.gyraSecondary)
+                    Button("Terminer") { ending = true }.buttonStyle(.gyraSecondary)
+                }
+                if paused { Text("Le tracé est suspendu. La surveillance des incidents continue.").font(.caption) }
+            } else {
+                Button { app.startTripManually() } label: { Label("Démarrer un trajet", systemImage: "record.circle") }
+                    .buttonStyle(.gyraSecondary)
+                    .disabled(!app.isConnected || (app.wheel.physicalConnection && (app.wheel.stale || !app.wheel.hasSample)))
+            }
+            DisclosureGroup("Options d’enregistrement") {
+                VStack(alignment: .leading) {
+                    Toggle("Démarrage manuel uniquement", isOn: $manualOnly)
+                    Picker("Fin après arrêt", selection: $minutes) {
+                        ForEach([0, 1, 3, 5, 10, 15, 30], id: \.self) { n in
+                            Text(n == 0 ? "Désactivée" : "\(n) min").tag(n)
+                        }
+                    }
+                    Text("La perte de connexion pendant 90 secondes termine le trajet, même en pause.").font(.caption).foregroundStyle(Theme.fg2)
+                }.padding(.top, 8)
+            }
+        }.padding(16).pane()
+        .confirmationDialog("Terminer ce trajet ?", isPresented: $ending, titleVisibility: .visible) {
+            Button("Terminer et enregistrer") { app.endTripManually() }
+            Button("Annuler", role: .cancel) {}
+        } message: { Text("Un trajet sans distance parcourue sera ignoré.") }
     }
 }

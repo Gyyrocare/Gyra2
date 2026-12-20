@@ -58,6 +58,7 @@ final class AppState: GyraIntentHandling {
     func resetRideEnergy() {
         rideEnergy = RideEnergy()
         lastSpokenKm = 0
+        lastSpokenMinute = 0
     }
     let recorder = TripRecorder()
     let fall = FallDetector()
@@ -168,6 +169,7 @@ final class AppState: GyraIntentHandling {
 
     @ObservationIgnored private var lastTelemetry: (Date, Double)?
     @ObservationIgnored private var lastSpokenKm = 0
+    @ObservationIgnored private var lastSpokenMinute = 0
     @ObservationIgnored private var beepTimer = Date.distantPast
     @ObservationIgnored private var tripCloser: Task<Void, Never>?
     @ObservationIgnored private var home = GoingHome()
@@ -347,6 +349,26 @@ final class AppState: GyraIntentHandling {
 
     // MARK: Télémétrie (10 Hz)
 
+    func startTripManually() {
+        guard isConnected, !recorder.isRecording, !wheel.physicalConnection || (wheel.hasSample && !wheel.stale) else { return }
+        recorder.manualStart(telemetry)
+        syncRecording(currentWheel)
+    }
+
+    func endTripManually() {
+        recorder.finish(wheelName: recordingName, manual: true)
+    }
+
+    private func syncRecording(_ w: KnownWheel) {
+        if recorder.isRecording && !isRiding {
+            recordingWheel = w.id
+            recordingName = w.displayName
+            isRiding = true
+            location.setRiding(true)
+            liveActivity.start(wheelName: w.model, state: activityState)
+        }
+    }
+
     private func identifyPack(_ t: Telemetry) {
         let model = wheel.legacySettings?.model ?? t.controllerModel ?? (wheel.p6Settings != nil ? "P6" : nil)
         if let model, model != lastPackIdentity, wheel.deviceID == currentWheel.id, !settings.demoMode {
@@ -395,7 +417,7 @@ final class AppState: GyraIntentHandling {
 
         // Trajet, boîte noire, chute
         recorder.ingest(t, location: location.location, wheelName: w.displayName, accelG: fall.lastG,
-                        battery: truePercent, pwmKnown: t.hasPWM(wheel.profile), estimated: wheel.profile == .inMotionV1,
+                        battery: seriesConfirmed || t.reportedBatteryPercent != nil ? truePercent : nil, pwmKnown: t.hasPWM(wheel.profile), estimated: wheel.profile == .inMotionV1,
                         currentKnown: t.hasCurrent(wheel.profile) && !t.currentEstimated, wheelID: w.id)
         checkHazards()
         if let l = location.location, l.speed >= 0, -l.timestamp.timeIntervalSinceNow < 5 { fall.gps(l.speed * 3.6) }
@@ -403,13 +425,7 @@ final class AppState: GyraIntentHandling {
         if t.hasPWM(wheel.profile), wheel.profile != .inMotionV1, t.pwm > 90 { recorder.markIncident(cause: .overload, speed: t.speed, pwm: t.pwm, g: fall.lastG, location: location.location) }
         lastTelemetry = (t.timestamp, t.speed)
 
-        if recorder.isRecording && !isRiding {
-            recordingWheel = w.id
-            recordingName = w.displayName
-            isRiding = true
-            location.setRiding(true)
-            liveActivity.start(wheelName: w.model, state: activityState)
-        }
+        syncRecording(w)
         if isRiding { liveActivity.update(activityState) }
 
         sound.updateEngine(speed: t.speed)
@@ -533,6 +549,39 @@ final class AppState: GyraIntentHandling {
         advisories = RideAdvisories()
     }
 
+    private func announceRide(_ t: Telemetry, prefs: UserDefaults) {
+        var parts: [String] = []
+        if settings.voiceSpeed { parts.append(L("say.speed", ["v": nf(t.speed)])) }
+        if settings.voiceBattery, seriesConfirmed || t.reportedBatteryPercent != nil { parts.append(L("say.bat", ["v": nf(truePercent)])) }
+        if prefs.bool(forKey: "ride.voiceDistance") { parts.append("\(nf(rideEnergy.km, 1)) kilomètres parcourus") }
+        if prefs.bool(forKey: "ride.voiceAverage") { parts.append("Moyenne en mouvement, \(nf(rideEnergy.average, 1)) kilomètres heure") }
+        if prefs.bool(forKey: "ride.voiceEnergy"), let avg = rideEnergy.consumption, rideEnergy.coverage >= 90 {
+            parts.append("Environ \(nf(avg, 1)) wattheures par kilomètre")
+        }
+        if prefs.bool(forKey: "ride.voiceRange"), rangeConfigured {
+            parts.append("Autonomie estimée, \(nf(rangeKm)) kilomètres")
+        }
+        if prefs.bool(forKey: "ride.voiceTime") {
+            parts.append("\(Int(rideEnergy.rolling / 60)) minutes en mouvement")
+        }
+        if prefs.bool(forKey: "ride.voiceVolts"), t.voltage > 0 {
+            parts.append("\(nf(t.voltage, 1)) volts")
+        }
+        if prefs.bool(forKey: "ride.voicePower"), t.hasCurrent(wheel.profile), !t.currentEstimated {
+            parts.append("\(nf(t.power)) watts")
+        }
+        if prefs.bool(forKey: "ride.voiceMargin"), t.hasPWM(wheel.profile), wheel.profile != .inMotionV1 {
+            parts.append("Marge \(nf(t.margin)) pour cent")
+        }
+        if prefs.bool(forKey: "ride.voiceBMS"), let hot = t.packTemperatures.values.flatMap({ $0 }).max() {
+            parts.append("Batterie \(nf(hot)) degrés")
+        }
+        if prefs.bool(forKey: "ride.voiceRecording") {
+            parts.append(recorder.paused ? "Trajet en pause" : (recorder.isRecording ? "Trajet en cours" : "Trajet non enregistré"))
+        }
+        if !parts.isEmpty { voice.say(parts.joined(separator: ". "), speed: t.speed) }
+    }
+
     private func alarms(_ t: Telemetry) {
         if let limits = currentWheel.rideLimits {
             let measured = t.hasCurrent(wheel.profile) && !t.currentEstimated
@@ -596,22 +645,15 @@ final class AppState: GyraIntentHandling {
         if pwmAvailable, margin >= 100 - pwmLimit + 15 { warnedPWM = false }
 
         let km = Int(rideEnergy.km)
-        if settings.voiceOn, km > lastSpokenKm {
-            lastSpokenKm = km
+        let minute = Int(rideEnergy.rolling / 60)
+        if km > lastSpokenKm || minute > lastSpokenMinute {
             let prefs = UserDefaults.standard
-            let interval = max(1, prefs.integer(forKey: "ride.voiceInterval"))
-            var parts: [String] = []
-            if settings.voiceSpeed { parts.append(L("say.speed", ["v": nf(t.speed)])) }
-            if settings.voiceBattery, seriesConfirmed || t.reportedBatteryPercent != nil { parts.append(L("say.bat", ["v": nf(truePercent)])) }
-            if prefs.bool(forKey: "ride.voiceDistance") { parts.append("\(km) kilomètres parcourus") }
-            if prefs.bool(forKey: "ride.voiceAverage") { parts.append("Moyenne en mouvement, \(nf(rideEnergy.average, 1)) kilomètres heure") }
-            if prefs.bool(forKey: "ride.voiceEnergy"), let avg = rideEnergy.consumption, rideEnergy.coverage >= 90 {
-                parts.append("Environ \(nf(avg, 1)) wattheures par kilomètre")
-            }
-            if prefs.bool(forKey: "ride.voiceRange"), rangeConfigured {
-                parts.append("Autonomie estimée, \(nf(rangeKm)) kilomètres")
-            }
-            if km % interval == 0, !parts.isEmpty { voice.say(parts.joined(separator: ". "), speed: t.speed) }
+            let timed = prefs.bool(forKey: "ride.voiceTimed")
+            let interval = max(1, prefs.integer(forKey: timed ? "ride.voiceMinutes" : "ride.voiceInterval"))
+            let due = timed ? minute > lastSpokenMinute && minute % interval == 0 : km > lastSpokenKm && km % interval == 0
+            lastSpokenMinute = minute
+            lastSpokenKm = km
+            if settings.voiceOn && due { announceRide(t, prefs: prefs) }
         }
 
         // « Tu ne pourras pas rentrer »

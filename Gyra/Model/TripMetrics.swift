@@ -20,6 +20,10 @@ struct TripSample: Codable, Hashable {
     var measuredPWM: Bool? = nil
     var currentKnown: Bool? = nil
     var wheelID: UUID? = nil
+    var segmentStart: Bool? = nil
+    var gpsSpeed: Double? = nil
+    var cellGap: Double? = nil
+    var packTemperature: Double? = nil
     var surface: Double?   // vibrations (0 lisse … 1 pavés)
 }
 
@@ -35,7 +39,7 @@ struct RideAnalysis {
         var anchor: Double?
         for (a,b) in zip(samples, samples.dropFirst()) {
             let dt = b.t - a.t
-            guard dt > 0, dt <= 3 else { anchor = nil; continue }
+            guard b.segmentStart != true, dt > 0, dt <= 3 else { anchor = nil; continue }
             sampled += dt
             if b.speed > 1 { moving += dt } else { stopped += dt }
             if b.currentKnown == true && b.speed > 1 {
@@ -69,9 +73,74 @@ enum SharedRoutePrivacy {
             var safe = point
             safe.wheelID = nil
             guard let fix = point.fix, !centers.contains(where: { fix.distance(from: $0) < 250 }) else {
-                safe.lat = nil; safe.lon = nil; return safe
+                safe.lat = nil; safe.lon = nil; safe.gpsSpeed = nil; safe.altitude = nil; return safe
             }
             return safe
+        }
+    }
+}
+
+extension TripSample {
+    var measuredPower: Double? { currentKnown == true && voltage > 0 ? voltage * current : nil }
+
+    static func sections(_ samples: [TripSample]) -> [Range<Int>] {
+        var ranges: [Range<Int>] = []
+        var start: Int?
+        for i in samples.indices {
+            let item = samples[i]
+            let valid = item.lat != nil && item.lon != nil
+            let gap = i > 0 && item.t - samples[i - 1].t > 3
+            if !valid || gap || item.segmentStart == true {
+                if let first = start, i - first > 1 { ranges.append(first..<i) }
+                start = nil
+            }
+            if valid && start == nil { start = i }
+        }
+        if let first = start, samples.count - first > 1 { ranges.append(first..<samples.count) }
+        return ranges
+    }
+}
+
+struct RideBreakdown {
+    struct Band {
+        var seconds = 0.0
+        var distance = 0.0
+        var measuredKm = 0.0
+        var wh = 0.0
+        var netPerKm: Double? { measuredKm >= 0.05 && measuredKm >= distance * 0.9 ? wh / measuredKm : nil }
+    }
+    var bands = Array(repeating: Band(), count: 5)
+    var gaps = 0
+    var lostSeconds = 0.0
+    var gpsKm = 0.0
+    var wheelKm = 0.0
+    var electricalPeak: Double?
+    var brakingPeak: Double?
+    var maxGap: Double?
+    var hottest: Double?
+
+    init(_ points: [TripSample]) {
+        maxGap = points.compactMap(\.cellGap).max()
+        hottest = points.compactMap(\.packTemperature).max()
+        for (a, b) in zip(points, points.dropFirst()) {
+            let dt = b.t - a.t
+            guard dt > 0 else { continue }
+            guard dt <= 3, b.segmentStart != true else { gaps += 1; lostSeconds += dt; continue }
+            guard b.speed.isFinite, b.speed > 1 else { continue }
+            let km = b.speed * dt / 3600
+            let i = Int(min(4, b.speed / 10))
+            bands[i].seconds += dt
+            bands[i].distance += km
+            if let gps = b.gpsSpeed, gps >= 0 {
+                gpsKm += gps * dt / 3600
+                wheelKm += km
+            }
+            if let watts = b.measuredPower {
+                bands[i].measuredKm += km
+                bands[i].wh += watts * dt / 3600
+                if watts > 0 { electricalPeak = max(electricalPeak ?? 0, watts) }
+                if watts < 0 { brakingPeak = max(brakingPeak ?? 0, -watts) }
+            }
         }
     }
 }

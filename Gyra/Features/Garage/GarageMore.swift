@@ -549,6 +549,14 @@ private struct SafetyCheck: View {
 }
 
 private struct RideVoiceOptions: View {
+    @AppStorage("ride.voiceTimed") private var timed = false
+    @AppStorage("ride.voiceMinutes") private var minutes = 1
+    @AppStorage("ride.voiceTime") private var time = false
+    @AppStorage("ride.voiceVolts") private var volts = false
+    @AppStorage("ride.voicePower") private var power = false
+    @AppStorage("ride.voiceMargin") private var margin = false
+    @AppStorage("ride.voiceBMS") private var bms = false
+    @AppStorage("ride.voiceRecording") private var recording = false
     @AppStorage("ride.voiceInterval") private var interval = 1
     @AppStorage("ride.voiceDistance") private var distance = false
     @AppStorage("ride.voiceAverage") private var average = false
@@ -557,7 +565,23 @@ private struct RideVoiceOptions: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
-            Stepper("Bilan vocal tous les \(interval) km", value: $interval, in: 1...20)
+            Picker("Bilan vocal", selection: $timed) {
+                Text("Distance").tag(false)
+                Text("Temps en mouvement").tag(true)
+            }.pickerStyle(.segmented)
+            if timed {
+                Stepper("Intervalle · \(minutes) min", value: $minutes, in: 1...60)
+            } else {
+                Stepper("Intervalle · \(interval) km", value: $interval, in: 1...20)
+            }
+            DisclosureGroup("Données supplémentaires") {
+                Toggle("Temps en mouvement", isOn: $time)
+                Toggle("Tension", isOn: $volts)
+                Toggle("Puissance mesurée", isOn: $power)
+                Toggle("Marge PWM mesurée", isOn: $margin)
+                Toggle("Température maximale des packs", isOn: $bms)
+                Toggle("État de l’enregistrement", isOn: $recording)
+            }
             Toggle("Distance parcourue", isOn: $distance)
             Toggle("Vitesse moyenne en mouvement", isOn: $average)
             Toggle("Consommation moyenne", isOn: $energy)

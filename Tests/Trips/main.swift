@@ -44,3 +44,29 @@ precondition(!monitor.moved(wheel, speed: 4, at: zero.addingTimeInterval(7)))
 precondition(monitor.moved(wheel, speed: 4, at: zero.addingTimeInterval(9)))
 precondition(monitor.armed == nil)
 print("PASS local charging history and movement continuity")
+
+do {
+    var rows = samples
+    for i in rows.indices {
+        rows[i].t = Double(i)
+        rows[i].speed = 36
+        rows[i].gpsSpeed = 35
+        rows[i].currentKnown = true
+        rows[i].cellGap = Double(i)
+        rows[i].packTemperature = 34
+        rows[i].altitude = 80
+    }
+    rows[3].segmentStart = true
+    rows[4].current = -2
+    let report = RideBreakdown(rows)
+    precondition(report.gaps == 1 && report.lostSeconds == 1)
+    precondition(report.brakingPeak == 160 && report.electricalPeak == 80)
+    precondition(report.maxGap == 5 && report.hottest == 34)
+    precondition(report.bands[3].seconds == 4 && report.bands[3].netPerKm == nil)
+    precondition(TripSample.sections(rows) == [0..<3, 3..<6])
+    precondition(RideAnalysis(rows).moving == 4)
+    let masked = SharedRoutePrivacy.filtered(rows, home: nil)
+    precondition(masked[0].gpsSpeed == nil && masked[0].altitude == nil)
+    precondition(masked[2].gpsSpeed == 35 && masked[2].altitude == 80)
+    print("PASS recording sections, BMS, electrical peaks, GPS masking")
+}

@@ -5,6 +5,8 @@ import SwiftUI
 /// et les moments forts (vitesse de pointe, plus gros freinage, montée la plus raide).
 struct TripReplay3DView: View {
     let trip: Trip
+    @State private var segments: [Range<Int>] = []
+    @State private var cuts = Set<Int>()
     @State private var pts: [(t: Double, c: CLLocationCoordinate2D, speed: Double, pwm: Double, measured: Bool)] = []
     @State private var elev: [Double] = []
     @State private var pos: Double = 0          // index fractionnaire
@@ -18,7 +20,9 @@ struct TripReplay3DView: View {
         VStack(spacing: 0) {
             ZStack(alignment: .top) {
                 Map(position: $camera, interactionModes: playing ? [] : .all) {
-                    MapPolyline(coordinates: pts.map(\.c)).stroke(Theme.cyan.opacity(0.85), style: .init(lineWidth: 5, lineCap: .round, lineJoin: .round))
+                    ForEach(segments, id: \.self) { segment in
+                        MapPolyline(coordinates: pts[segment].map(\.c)).stroke(Theme.cyan.opacity(0.85), style: .init(lineWidth: 5, lineCap: .round, lineJoin: .round))
+                    }
                     ForEach(highlights, id: \.key) { h in
                         if pts.indices.contains(h.index) {
                             Annotation("", coordinate: pts[h.index].c) { MapBadge(icon: h.icon, color: Theme.warn) }
@@ -105,6 +109,7 @@ struct TripReplay3DView: View {
     private func advance(seconds: Double) {
         guard pts.count > 1 else { playing = false; return }
         var i = min(pts.count - 1, Int(pos))
+        if cuts.contains(i + 1) { pos = Double(i + 1); follow(force: true); return }
         let frac = pos - Double(i)
         let tNow = (i < pts.count - 1 ? pts[i].t + (pts[i + 1].t - pts[i].t) * frac : pts[i].t) + seconds
         while i < pts.count - 1, pts[i + 1].t <= tNow { i += 1 }
@@ -118,7 +123,7 @@ struct TripReplay3DView: View {
     private var smoothCoord: CLLocationCoordinate2D {
         guard !pts.isEmpty else { return .init() }
         let i = min(pts.count - 1, Int(pos)), f = pos - Double(i)
-        guard i < pts.count - 1 else { return pts[i].c }
+        guard i < pts.count - 1, !cuts.contains(i + 1) else { return pts[i].c }
         let a = pts[i].c, b = pts[i + 1].c
         return .init(latitude: a.latitude + (b.latitude - a.latitude) * f, longitude: a.longitude + (b.longitude - a.longitude) * f)
     }
@@ -154,7 +159,14 @@ struct TripReplay3DView: View {
 
     private func load() async {
         let s = trip.samples
-        pts = s.compactMap { x in
+        let ranges = TripSample.sections(s)
+        var offset = 0
+        segments = ranges.map { range in
+            defer { offset += range.count }
+            return offset..<(offset + range.count)
+        }
+        cuts = Set(segments.dropFirst().map(\.lowerBound))
+        pts = ranges.flatMap { s[$0] }.compactMap { x in
             guard let la = x.lat, let lo = x.lon else { return nil }
             return (x.t, CLLocationCoordinate2D(latitude: la, longitude: lo), x.speed, x.pwm, x.measuredPWM == true)
         }
@@ -166,7 +178,7 @@ struct TripReplay3DView: View {
         var brake = (i: -1, v: 0.0)
         for i in 1..<pts.count {
             let dt = pts[i].t - pts[i - 1].t
-            guard dt > 0.2, dt < 5 else { continue }
+            guard !cuts.contains(i), dt > 0.2, dt < 5 else { continue }
             let d = (pts[i - 1].speed - pts[i].speed) / dt
             if d > brake.v { brake = (i, d) }
         }
@@ -183,7 +195,7 @@ struct TripReplay3DView: View {
         for i in 0..<pts.count {
             while j < pts.count - 1, RangePlanner.dist(pts[i].c, pts[j].c) < 0.1 { j += 1 }
             let d = RangePlanner.dist(pts[i].c, pts[j].c) * 1000
-            guard d > 60, let a = altitude(at: i), let b = altitude(at: j) else { continue }
+            guard !cuts.contains(where: { $0 > i && $0 <= j }), d > 60, let a = altitude(at: i), let b = altitude(at: j) else { continue }
             let g = (b - a) / d * 100
             if g > best.g { best = (j, g) }
         }

@@ -25,6 +25,7 @@ struct TripInsights: View {
                 LabeledContent("Coût estimé", value: "\(nf(cost, 2)) €")
             }
             Text("Bilan sur les mesures enregistrées. Les interruptions de plus de trois secondes sont exclues des durées.").font(.caption).foregroundStyle(Theme.fg2)
+            BreakdownView(samples: samples)
             NavigationLink { TripWorkshop(trip: trip) } label: { Label(L("ridePlus.workshop"), systemImage: "slider.horizontal.3") }
         }.font(.subheadline).padding(16).pane()
     }
@@ -85,7 +86,7 @@ struct TripWorkshop: View {
         var km = 0.0, wh = 0.0
         for (a,b) in zip(rows, rows.dropFirst()) {
             let dt = b.t - a.t
-            if dt > 0 && dt < 3 {
+            if b.segmentStart != true && dt > 0 && dt <= 3 {
                 km += (a.speed + b.speed) / 2 * dt / 3600
                 if b.currentKnown == true { wh += max(0, b.voltage * b.current) * dt / 3600 }
             }
@@ -171,5 +172,38 @@ struct TripWorkshop: View {
             }
             Button("Annuler", role: .cancel) { preview = [] }
         } message: { Text(preview.map { $0.name + " · " + nf($0.distanceKm, 1) + " km" }.joined(separator: "\n")) }
+    }
+}
+
+private struct BreakdownView: View {
+    let samples: [TripSample]
+    var body: some View {
+        let report = RideBreakdown(samples)
+        DisclosureGroup("Consommation par vitesse") {
+            VStack(alignment: .leading, spacing: 10) {
+                ForEach(report.bands.indices, id: \.self) { i in
+                    let band = report.bands[i]
+                    if band.seconds > 0 {
+                        let label = i == 4 ? "40 et +" : "\(10 * i)–\(10 * i + 10)"
+                        HStack {
+                            Text(label + " km/h")
+                            Spacer()
+                            Text(nf(band.distance, 2) + " km")
+                            Text(band.netPerKm.map { nf($0, 1) + " Wh/km" } ?? "—")
+                        }.font(.caption.monospacedDigit())
+                        ProgressView(value: band.seconds, total: max(1, report.bands.reduce(0.0) { $0 + $1.seconds }))
+                    }
+                }
+                Text("Barres en proportion du temps en mouvement. Bilan net avec récupération sur au moins 50 m et 90 % de couverture électrique.").font(.caption).foregroundStyle(Theme.fg2)
+                if let w = report.electricalPeak { LabeledContent("Pic de décharge", value: nf(w) + " W") }
+                if let w = report.brakingPeak { LabeledContent("Pic de récupération", value: nf(w) + " W") }
+                if let mv = report.maxGap { LabeledContent("Écart maximal des cellules", value: nf(mv) + " mV") }
+                if let temp = report.hottest { LabeledContent("Pic de température BMS", value: nf(temp, 1) + " °C") }
+                if report.gpsKm > 0.1 {
+                    LabeledContent("Roue / GPS sur points communs", value: "\(nf(report.wheelKm, 2)) / \(nf(report.gpsKm, 2)) km")
+                }
+                if report.gaps > 0 { LabeledContent("Pauses ou coupures", value: "\(report.gaps) · \(nf(report.lostSeconds)) s") }
+            }.padding(.top, 10)
+        }
     }
 }

@@ -5,6 +5,8 @@ struct ChargeLog: View {
     @Environment(AppState.self) private var app
     let id: UUID
     @State private var date = Date()
+    @State private var file: URL?
+    @State private var failed = false
     private func summary(_ rows: [ChargeEntry]) -> String {
         let wh = rows.reduce(0.0) { $0 + $1.energy }
         let cost = rows.reduce(0.0) { $0 + $1.cost }
@@ -44,6 +46,20 @@ struct ChargeLog: View {
                     }
                 }
             }
+            Section("Historique annuel") {
+                if !year.isEmpty {
+                    if let file {
+                        ShareLink(item: file) { Label("Partager les charges en CSV", systemImage: "square.and.arrow.up") }
+                    } else {
+                        Button("Préparer le CSV de l’année") {
+                            file = Exporters.charges(year)
+                            failed = file == nil
+                        }
+                    }
+                    if failed { Text("Impossible de créer le fichier.").foregroundStyle(Theme.warn) }
+                } else { Text("Aucune charge cette année.") }
+            }.onChange(of: date) { _, _ in file = nil; failed = false }
+             .onChange(of: year.map(\.id)) { _, _ in file = nil }
             Section(L("ridePlus.monthly")) {
                 if month.isEmpty { Text(L("ridePlus.empty")) }
                 ForEach(month) { row in

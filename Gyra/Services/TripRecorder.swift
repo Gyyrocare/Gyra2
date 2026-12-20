@@ -1,35 +1,41 @@
 import CoreLocation
 import Foundation
+import Observation
 
 /// Enregistrement automatique des trajets, score de conduite et boîte noire.
 @MainActor
+@Observable
 final class TripRecorder {
     private(set) var isRecording = false
     private(set) var liveScore = 100
     private(set) var startDate: Date?
     private(set) var distanceKm: Double = 0
 
-    private var samples: [TripSample] = []
-    private var lastSampleAt = Date.distantPast
-    private var lastLocation: CLLocation?
-    private var gpsKm = 0.0
-    private var movingSince: Date?
-    private var stoppedSince: Date?
-    private var hardBrakes = 0
-    private var pwmHighSeconds = 0.0
-    private var lastSpeed: (Date, Double)?
-    private var energyWh = 0.0
+    private(set) var paused = false
+    @ObservationIgnored private var nextSegment = false
+    @ObservationIgnored private var heldUntilStop = false
+    @ObservationIgnored private var lastTick: Date?
+    @ObservationIgnored private var samples: [TripSample] = []
+    @ObservationIgnored private var lastSampleAt = Date.distantPast
+    @ObservationIgnored private var lastLocation: CLLocation?
+    @ObservationIgnored private var gpsKm = 0.0
+    @ObservationIgnored private var movingSince: Date?
+    @ObservationIgnored private var stoppedSince: Date?
+    @ObservationIgnored private var hardBrakes = 0
+    @ObservationIgnored private var pwmHighSeconds = 0.0
+    @ObservationIgnored private var lastSpeed: (Date, Double)?
+    @ObservationIgnored private var energyWh = 0.0
 
     /// 70 s à 10 Hz : [vitesse, pwm, accélération].
-    private var ring: [[Double]] = []
-    private var pendingIncident: (date: Date, cause: IncidentCause, speed: Double, pwm: Double, g: Double, loc: CLLocation?, framesAfter: Int)?
+    @ObservationIgnored private var ring: [[Double]] = []
+    @ObservationIgnored private var pendingIncident: (date: Date, cause: IncidentCause, speed: Double, pwm: Double, g: Double, loc: CLLocation?, framesAfter: Int)?
 
-    var onRecordingEnded: (() -> Void)?
-    var onTripFinished: ((Trip) -> Void)?
-    var onIncident: ((Incident) -> Void)?
+    @ObservationIgnored var onRecordingEnded: (() -> Void)?
+    @ObservationIgnored var onTripFinished: ((Trip) -> Void)?
+    @ObservationIgnored var onIncident: ((Incident) -> Void)?
 
     func ingest(_ t: Telemetry, location: CLLocation?, wheelName: String, accelG: Double,
-                battery: Double, pwmKnown: Bool, estimated: Bool, currentKnown: Bool, wheelID: UUID) {
+                battery: Double?, pwmKnown: Bool, estimated: Bool, currentKnown: Bool, wheelID: UUID) {
         let now = t.timestamp
         // Boîte noire : anneau 10 Hz.
         let measured = pwmKnown && !estimated
@@ -42,7 +48,21 @@ final class TripRecorder {
             if now.timeIntervalSince(p.date) >= 10 { finishIncident() }
         }
 
-        // Démarrage auto : plus de 3 km/h pendant 5 s.
+        let prefs = UserDefaults.standard
+        if let previous = lastTick, now.timeIntervalSince(previous) >= 2 {
+            movingSince = nil; stoppedSince = nil
+            lastLocation = nil; lastSpeed = nil
+            nextSegment = isRecording
+        }
+        lastTick = now
+        if heldUntilStop {
+            if t.speed <= 1 { heldUntilStop = false }
+            return
+        }
+        if paused { return }
+        if !isRecording && prefs.bool(forKey: "trip.manualOnly") { movingSince = nil; return }
+        let delay = max(0, prefs.object(forKey: "trip.stopMinutes") as? Int ?? 3)
+
         if t.speed > 3 {
             stoppedSince = nil
             if movingSince == nil { movingSince = now }
@@ -51,7 +71,7 @@ final class TripRecorder {
             movingSince = nil
             if isRecording {
                 if stoppedSince == nil { stoppedSince = now }
-                if let s = stoppedSince, now.timeIntervalSince(s) > 180 { finish(wheelName: wheelName) }
+                if delay > 0, let s = stoppedSince, now.timeIntervalSince(s) >= Double(delay * 60) { finish(wheelName: wheelName) }
             }
         }
         guard isRecording else { return }
@@ -73,7 +93,7 @@ final class TripRecorder {
         lastSpeed = (now, t.speed)
         liveScore = max(40, 100 - hardBrakes * 3 - Int(pwmHighSeconds / 4))
         // Distance GPS en secours (roue qui renvoie une vitesse nulle ou absente).
-        if let loc = location, loc.horizontalAccuracy >= 0, loc.horizontalAccuracy < 30 {
+        if let loc = location, abs(loc.timestamp.timeIntervalSince(now)) < 6, loc.horizontalAccuracy >= 0, loc.horizontalAccuracy < 30 {
             if let prev = lastLocation {
                 let d = loc.distance(from: prev)
                 if d > 3, d < 200 { gpsKm += d / 1000; lastLocation = loc }
@@ -91,7 +111,12 @@ final class TripRecorder {
                                       lat: fix?.coordinate.latitude, lon: fix?.coordinate.longitude,
                                       temperature: t.temperature, battery: battery,
                                       altitude: fix.flatMap { (0...10).contains($0.verticalAccuracy) ? $0.altitude : nil },
-                                      measuredPWM: measured, currentKnown: currentKnown, wheelID: wheelID, surface: nil))
+                                      measuredPWM: measured, currentKnown: currentKnown, wheelID: wheelID,
+                                      segmentStart: nextSegment ? true : nil,
+                                      gpsSpeed: fix.flatMap { $0.speed >= 0 ? $0.speed * 3.6 : nil },
+                                      cellGap: t.maximumCellGap,
+                                      packTemperature: t.packTemperatures.values.flatMap { $0 }.max(), surface: nil))
+            nextSegment = false
         }
     }
 
@@ -114,6 +139,7 @@ final class TripRecorder {
 
     func interrupt() {
         finishIncident()
+        nextSegment = isRecording; heldUntilStop = false; lastTick = nil
         ring.removeAll()
         lastLocation = nil
         lastSpeed = nil
@@ -121,7 +147,23 @@ final class TripRecorder {
         stoppedSince = nil
     }
 
+    func manualStart(_ t: Telemetry) {
+        guard !isRecording else { return }
+        movingSince = t.timestamp
+        begin(t)
+    }
+
+    func setPaused(_ value: Bool) {
+        guard isRecording, paused != value else { return }
+        paused = value
+        nextSegment = true
+        lastSpeed = nil; lastLocation = nil
+        movingSince = nil; stoppedSince = nil
+    }
+
     private func begin(_ t: Telemetry) {
+        heldUntilStop = false; paused = false; nextSegment = false
+        lastSampleAt = .distantPast; lastSpeed = nil
         isRecording = true
         startDate = movingSince ?? t.timestamp.addingTimeInterval(-5)     // le trajet a commencé 5 s avant la détection
         samples = []; hardBrakes = 0; pwmHighSeconds = 0; energyWh = 0; liveScore = 100
@@ -129,14 +171,16 @@ final class TripRecorder {
     }
 
     /// Termine le trajet : après 3 min à l’arrêt, ou quand la roue reste éteinte (voir AppState.disconnected).
-    func finish(wheelName: String) {
+    func finish(wheelName: String, manual: Bool = false) {
         guard isRecording, let start = startDate else { return }
         isRecording = false
+        heldUntilStop = manual && (lastSpeed?.1 ?? 0) > 1
+        paused = false
         lastSpeed = nil; movingSince = nil; stoppedSince = nil
         if distanceKm < 0.05, gpsKm > distanceKm { distanceKm = gpsKm }
         defer { onRecordingEnded?() }
         let minimum = UserDefaults.standard.object(forKey: "gyra.minimumTrip") as? Double ?? 200
-        guard distanceKm > 0, distanceKm * 1000 >= minimum else { return }
+        guard distanceKm > 0, manual || distanceKm * 1000 >= minimum else { return }
         // Fin du trajet = dernier moment où l’on roulait (pas l’attente à l’arrêt).
         let lastMoving = samples.last(where: { $0.speed > 1 }).map { start.addingTimeInterval($0.t) }
         let end = max(start.addingTimeInterval(1), lastMoving ?? Date())

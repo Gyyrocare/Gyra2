@@ -255,14 +255,15 @@ struct CellsView: View {
         let cells = app.telemetry.cellVoltages
         ScreenScroll {
             LargeTitle(title: L("cells.title"), subtitle: L("cells.lead"))
-            if app.wheel.stale {
+            CellJournal(wheelID: app.currentWheel.id).id(app.currentWheel.id)
+            if app.wheel.stale || !app.isConnected {
                 Text("Télémétrie périmée").foregroundStyle(Theme.warn)
             } else if !app.telemetry.bms.isEmpty {
                 ForEach(app.telemetry.bms.keys.sorted(), id: \.self) { id in
                     let values = app.telemetry.bms[id] ?? []
                     if let low = values.min(), let high = values.max() {
                         VStack(alignment: .leading, spacing: 8) {
-                            Text("Pack \(id == 0 ? "A" : "B") • \(values.count)S • Σ \(nf(values.reduce(0, +), 2)) V").font(.headline)
+                            Text("Pack \(id + 1) • \(values.count)S • Σ \(nf(values.reduce(0, +), 2)) V").font(.headline)
                             Text("\(nf(low, 3)) – \(nf(high, 3)) V • Δ \(nf((high - low) * 1000)) mV")
                             LazyVGrid(columns: [GridItem(.adaptive(minimum: 88))]) {
                                 ForEach(values.indices, id: \.self) { i in
@@ -523,5 +524,94 @@ private struct RideLimitEditor: View {
                 }
             }.padding(.top, 12)
         }.padding(16).pane()
+    }
+}
+
+private struct CellJournal: View {
+    @Environment(AppState.self) private var app
+    let wheelID: UUID
+    @State private var records: [CellReading] = []
+    @State private var baseline: UUID?
+    @State private var failure = false
+    @State private var confirm = false
+    private var key: String { "gyra.cells." + wheelID.uuidString }
+    private var canSave: Bool {
+        app.wheel.deviceID == wheelID && app.wheel.physicalConnection && !app.wheel.stale &&
+            CellReading(app.telemetry, now: .now) != nil
+    }
+
+    private func save() {
+        guard canSave, let reading = CellReading(app.telemetry, now: .now) else { return }
+        let next = Array(([reading] + records).prefix(12))
+        do {
+            UserDefaults.standard.set(try JSONEncoder().encode(next), forKey: key)
+            records = next
+            baseline = next.dropFirst().first?.id
+            failure = false
+        } catch { failure = true }
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Label("Suivi des cellules", systemImage: "chart.bar.xaxis").font(.headline)
+            Button("Enregistrer un relevé") { save() }.buttonStyle(.gyraSecondary).disabled(!canSave)
+            Text("À l’arrêt avec données BMS récentes. Les 12 derniers relevés restent sur cet appareil, par roue.")
+                .font(.caption).foregroundStyle(Theme.fg2)
+            if failure { Text("Relevé illisible ou enregistrement impossible.").foregroundStyle(Theme.warn) }
+            if let last = records.first {
+                Text("Dernier relevé · \(last.time.formatted()) · \(nf(last.voltage, 1)) V")
+                if records.count > 1 {
+                    Picker("Comparer avec", selection: $baseline) {
+                        ForEach(Array(records.dropFirst())) { row in
+                            Text("\(row.time.formatted()) · \(nf(row.voltage, 1)) V").tag(Optional(row.id))
+                        }
+                    }
+                    Text("La variation relative retranche la variation moyenne du pack. Comparer à température et charge proches.").font(.caption)
+                }
+                ForEach(last.packs.keys.sorted(), id: \.self) { pack in
+                    CellReadingDetail(reading: last, earlier: records.first { $0.id == baseline }, pack: pack)
+                }
+                Button("Effacer les relevés de cette roue", role: .destructive) { confirm = true }
+            }
+        }.padding(16).pane()
+        .onAppear {
+            guard let data = UserDefaults.standard.data(forKey: key) else { return }
+            do {
+                records = try JSONDecoder().decode([CellReading].self, from: data)
+                baseline = records.dropFirst().first?.id
+            } catch { failure = true }
+        }
+        .confirmationDialog("Effacer les relevés BMS de cette roue ?", isPresented: $confirm, titleVisibility: .visible) {
+            Button("Effacer", role: .destructive) {
+                UserDefaults.standard.removeObject(forKey: key)
+                records = []; baseline = nil
+            }
+        }
+    }
+}
+
+private struct CellReadingDetail: View {
+    let reading: CellReading
+    let earlier: CellReading?
+    let pack: Int
+    var body: some View {
+        let values = reading.packs[pack] ?? []
+        let delta = earlier.flatMap { reading.relativeChange(pack: pack, from: $0) }
+        DisclosureGroup("Pack \(pack + 1) · \(values.count) cellules") {
+            if let low = values.min(), let high = values.max() {
+                LabeledContent("Écart", value: "\(nf((high - low) * 1000)) mV")
+            }
+            if let cycles = reading.cycles[pack] { LabeledContent("Cycles", value: "\(cycles)") }
+            if let temp = reading.temperatures[pack]?.max() { LabeledContent("Température max.", value: "\(nf(temp, 1)) °C") }
+            if earlier != nil && delta == nil { Text("Pack absent ou nombre de cellules différent.").font(.caption) }
+            ForEach(values.indices, id: \.self) { i in
+                HStack {
+                    Text("C\(i + 1)")
+                    Spacer()
+                    Text("\(nf(values[i], 3)) V")
+                    if let delta { Text("\(delta[i] > 0 ? "+" : "")\(nf(delta[i], 1)) mV").frame(width: 100, alignment: .trailing) }
+                }.font(.caption.monospacedDigit())
+            }
+        }
     }
 }

@@ -641,3 +641,33 @@ struct RideAdvisories {
         return events
     }
 }
+
+struct CellReading: Codable, Identifiable {
+    let id: UUID
+    let time: Date
+    let packs: [Int: [Double]]
+    let cycles: [Int: Int]
+    let temperatures: [Int: [Double]]
+    let voltage: Double
+
+    init?(_ t: Telemetry, now: Date) {
+        guard t.speed < 1, t.voltage > 0, (0...6).contains(now.timeIntervalSince(t.timestamp)),
+              !t.bms.isEmpty else { return nil }
+        for (index, values) in t.bms {
+            guard let stamp = t.cellDates[index], (0...60).contains(now.timeIntervalSince(stamp)),
+                  values.count >= 2, values.allSatisfy({ $0.isFinite && $0 > 0 }) else { return nil }
+        }
+        id = UUID()
+        time = now
+        packs = t.bms
+        cycles = t.packCycles
+        temperatures = t.packTemperatures
+        voltage = t.voltage
+    }
+
+    func relativeChange(pack: Int, from other: CellReading) -> [Double]? {
+        guard let a = other.packs[pack], let b = packs[pack], a.count == b.count, !a.isEmpty else { return nil }
+        let meanShift = (b.reduce(0, +) - a.reduce(0, +)) / Double(a.count)
+        return a.indices.map { (b[$0] - a[$0] - meanShift) * 1000 }
+    }
+}

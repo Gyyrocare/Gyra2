@@ -876,3 +876,25 @@ do {
     check(gauge.comparisonPercent(voltage: 75, series: 20) == 50, "comparison at midpoint")
     check(gauge.comparisonPercent(voltage: 75, series: 0) == nil, "no comparison without series")
 }
+
+do {
+    let stamp = Date()
+    var t = Telemetry()
+    t.timestamp = stamp
+    t.voltage = 80
+    t.bms = [0: [4, 4]]
+    t.cellDates = [0: stamp]
+    let base = CellReading(t, now: stamp)!
+    t.bms[0] = [3.99, 3.97]
+    let next = CellReading(t, now: stamp)!
+    let changes = next.relativeChange(pack: 0, from: base)!
+    check(abs(changes[0] - 10) < 0.001 && abs(changes[1] + 10) < 0.001, "relative cell drift")
+    t.speed = 3
+    check(CellReading(t, now: stamp) == nil, "stationary BMS capture")
+    t.speed = 0
+    t.cellDates[0] = stamp.addingTimeInterval(-61)
+    check(CellReading(t, now: stamp) == nil, "stale BMS capture")
+    t.cellDates[0] = stamp
+    t.bms[0] = [4, 4, 4]
+    check(CellReading(t, now: stamp)?.relativeChange(pack: 0, from: base) == nil, "different pack sizes")
+}

@@ -12,12 +12,12 @@ struct PackComparison: View {
                     let cells = (t.bms[key] ?? []).filter { $0 > 0 }
                     Text("Pack \(key + 1)").font(.headline)
                     if cells.count > 1, let low = cells.min(), let high = cells.max() {
-                        LabeledContent("Cellules", value: "\(nf(low, 3)) â€“ \(nf(high, 3)) V")
-                        LabeledContent("Ã‰cart", value: "\(nf((high - low) * 1000)) mV")
+                        LabeledContent("Cellules", value: "\(nf(low, 3)) – \(nf(high, 3)) V")
+                        LabeledContent("Écart", value: "\(nf((high - low) * 1000)) mV")
                     }
                     if let n = t.packCycles[key] { LabeledContent("Cycles", value: String(n)) }
                     if let maxTemp = t.packTemperatures[key]?.max() {
-                        LabeledContent("TempÃ©rature maximale", value: "\(nf(maxTemp, 1)) Â°C")
+                        LabeledContent("Température maximale", value: "\(nf(maxTemp, 1)) °C")
                     }
                 }
             }.font(.subheadline).padding().pane()
@@ -105,12 +105,12 @@ struct WheelPassport: View {
         Section("Ma roue") {
             if let image { Image(uiImage: image).resizable().scaledToFit().frame(maxHeight: 160) }
             PhotosPicker("Choisir une photo", selection: $photo, matching: .images)
-            LabeledContent("Compteur", value: odo > 0 ? nf(odo) + " km" : "â€”")
-            TextField("Pression relevÃ©e en bar", text: $book.pressure).keyboardType(.decimalPad)
+            LabeledContent("Compteur", value: odo > 0 ? nf(odo) + " km" : "—")
+            TextField("Pression relevée en bar", text: $book.pressure).keyboardType(.decimalPad)
             if book.bought != nil {
                 DatePicker("Achat", selection: Binding(get: { book.bought ?? .now }, set: { book.bought = $0 }), displayedComponents: .date)
-                Button("Retirer la date dâ€™achat") { book.bought = nil }
-            } else { Button("Ajouter la date dâ€™achat") { book.bought = .now } }
+                Button("Retirer la date d’achat") { book.bought = nil }
+            } else { Button("Ajouter la date d’achat") { book.bought = .now } }
             if book.warranty != nil {
                 DatePicker("Fin de garantie", selection: Binding(get: { book.warranty ?? .now }, set: { book.warranty = $0 }), displayedComponents: .date)
                 Button("Retirer la garantie") { book.warranty = nil }
@@ -122,12 +122,12 @@ struct WheelPassport: View {
     @ViewBuilder private var maintenance: some View {
         Section("Nouvel entretien") {
             Picker("Type", selection: $part) {
-                ForEach(["Pneu", "Suspension", "Roulements", "Batterie", "Freinage", "RÃ©paration", "Autre"], id: \.self) { Text($0) }
+                ForEach(["Pneu", "Suspension", "Roulements", "Batterie", "Freinage", "Réparation", "Autre"], id: \.self) { Text($0) }
             }
             DatePicker("Date", selection: $date, in: ...Date.now, displayedComponents: .date)
             LabeledContent("Compteur (km)") { TextField("km", value: $km, format: .number).keyboardType(.decimalPad) }
-            LabeledContent("CoÃ»t (â‚¬)") { TextField("â‚¬", value: $amount, format: .number).keyboardType(.decimalPad) }
-            LabeledContent("Prochaine Ã©chÃ©ance (km)") { TextField("0 si aucune", value: $next, format: .number).keyboardType(.decimalPad) }
+            LabeledContent("Coût (€)") { TextField("€", value: $amount, format: .number).keyboardType(.decimalPad) }
+            LabeledContent("Prochaine échéance (km)") { TextField("0 si aucune", value: $next, format: .number).keyboardType(.decimalPad) }
             TextField("Notes", text: $notes, axis: .vertical)
             Button("Ajouter au carnet") {
                 book.entries.insert(ServiceEntry(date: date, part: part, km: km, amount: amount, next: next > 0 ? next : nil, notes: notes), at: 0)
@@ -136,14 +136,14 @@ struct WheelPassport: View {
             }.disabled(km < 0 || amount < 0 || (next != 0 && next <= km))
         }
         Section("Historique") {
-            LabeledContent("Total", value: nf(total, 2) + " â‚¬")
+            LabeledContent("Total", value: nf(total, 2) + " €")
             ForEach(book.entries.sorted { $0.date > $1.date }) { entry in
                 VStack(alignment: .leading) {
-                    Text(entry.part + " Â· " + entry.date.formatted(date: .numeric, time: .omitted)).bold()
-                    Text("\(nf(entry.km)) km Â· \(nf(entry.amount, 2)) â‚¬")
+                    Text(entry.part + " · " + entry.date.formatted(date: .numeric, time: .omitted)).bold()
+                    Text("\(nf(entry.km)) km · \(nf(entry.amount, 2)) €")
                     Text(entry.notes)
                     if let due = entry.next, !book.entries.contains(where: { $0.part == entry.part && $0.km > entry.km }) {
-                        Text((odo >= due ? "Ã‰chÃ©ance atteinte Â· " : "Ã€ prÃ©voir Â· ") + nf(due) + " km").foregroundStyle(odo >= due ? Color.orange : Color.secondary)
+                        Text((odo >= due ? "Échéance atteinte · " : "À prévoir · ") + nf(due) + " km").foregroundStyle(odo >= due ? Color.orange : Color.secondary)
                     }
                 }
             }
