@@ -1,0 +1,13 @@
+{
+  "profile": "ninebotLegacy",
+  "name": "Ninebot synthetic",
+  "cells": 16,
+  "frames": [
+    {
+      "t": 0,
+      "d": "<",
+      "hex": "55 AA 02 09 01 02 F1 FF"
+    }
+  ],
+  "synthetic": true
+}

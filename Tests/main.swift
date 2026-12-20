@@ -1,0 +1,808 @@
+import Foundation
+
+// Synthetic fixtures only. Run with tools/test-ble.sh on macOS.
+func check(_ ok: Bool, _ label: String) {
+    precondition(ok, label)
+    print("PASS", label)
+}
+check(VescProtocol.crc16(Array("123456789".utf8)) == 0x31C3, "XMODEM check vector")
+var t = Telemetry()
+var gw = [UInt8](repeating: 0, count: 20) + [0x5A,0x5A,0x5A,0x5A]
+gw[0] = 0x55
+gw[1] = 0xAA
+gw[2] = 0x17
+gw[3] = 0x70
+gw[5] = 100
+for cut in 1..<24 {
+    let decoder = GotwayProtocol()
+    check(!decoder.feed(Data(gw.prefix(cut)), into: &t, cells: 32), "partial \(cut)")
+    check(decoder.feed(Data(gw.dropFirst(cut)), into: &t, cells: 32) && t.voltage == 120 && t.speed == 3.6, "split \(cut)")
+}
+var bad = gw
+bad[23] = 0
+check(!GotwayProtocol().feed(Data(bad), into: &t, cells: 32), "bad footer")
+var second = gw
+second[3] = 0
+check(GotwayProtocol().feed(Data(bad + gw + second), into: &t, cells: 16) && t.voltage == 58.88, "resync and multiple")
+check(WheelCatalog.guess(name: "NF8550").brand == .nosfet, "NF name hint")
+check(InMotionV2Protocol(model: "P6").pollFrames() == [Data([0xAA,0xAA,0x14,1,4,0x11])], "V2 read XOR")
+check(BLEProfile.serial(gw, name: "?") == .gotway, "anonymous serial")
+check(BLEProfile.serial(bad, name: "GW") == nil, "header alone insufficient")
+var impossible = gw
+impossible[2] = 0
+check(!GotwayProtocol().feed(Data(impossible), into: &t, cells: 16), "implausible voltage")
+for profile in BLEProfile.allCases {
+    check(!profile.permits(.setSpeedLimit(25)) && !profile.permits(.lock(true)), "no unverified writes")
+}
+let hex = gw.map { String(format: "%02X", $0) }.joined(separator: " ")
+let recording = BLERecording(profile: nil, name: "?", cells: 16, frames: [
+    .init(t: 0, d: ">", hex: hex), .init(t: 5, d: "<", hex: hex)])
+let replay = try JSONDecoder().decode(BLERecording.self, from: JSONEncoder().encode(recording)).replay()
+check(replay.1.decoded == 1 && replay.0.voltage == 60, "JSON RX only")
+var page = [UInt8](repeating: 0, count: 87)
+page.replaceSubrange(0..<4, with: [0xDC,0x5A,0x5C,83])
+page[46] = 5
+page[52] = 16
+for i in 0..<15 { page[53 + i*2] = 15; page[54 + i*2] = 160 }
+func seal(_ bytes: inout [UInt8]) {
+    let crc = VeteranProtocol.crc32(bytes.dropLast(4))
+    bytes.replaceSubrange((bytes.count-4)..., with: [24,16,8,0].map { UInt8(truncatingIfNeeded: crc >> $0) })
+}
+check(VeteranProtocol.crc32(Array("123456789".utf8)[...]) == 0xCBF43926, "CRC32 check vector")
+seal(&page)
+let nf = VeteranProtocol(brand: .nosfet)
+_ = nf.feed(Data(page), into: &t, cells: 16)
+check(t.bms.isEmpty, "no partial packs")
+page[46] = 6
+check(!nf.feed(Data(page), into: &t, cells: 16) && nf.stats.checksumErrors == 1, "reject mutated BMS")
+seal(&page)
+_ = nf.feed(Data(page), into: &t, cells: 16)
+check(t.bms[0] == nil && t.bms[1] == Array(repeating: 4.0, count: 16), "pack B identity")
+var vesc = VescProtocol.packet([4])
+vesc[3] ^= 1
+let v = VescProtocol()
+check(!v.feed(vesc, into: &t, cells: 16) && v.stats.checksumErrors == 1, "bad CRC")
+
+var ks = [UInt8](repeating: 0, count: 20)
+ks[0] = 0xAA
+ks[1] = 0x55
+ks[2] = 0xD0
+ks[3] = 0x20
+ks[4] = 0x9C
+ks[5] = 0xFF
+ks[16] = 0xA9
+check(KingsongProtocol().feed(Data(ks), into: &t, cells: 20) && t.speed == 1, "signed KS reverse")
+
+for (raw, n) in [(5000,36), (8000,42), (501000,36), (504000,30)] {
+    let decoder = VeteranProtocol()
+    var sample = Telemetry()
+    var frame = page
+    frame[28] = UInt8(truncatingIfNeeded: raw >> 8)
+    frame[29] = UInt8(truncatingIfNeeded: raw)
+    frame[30] = UInt8(truncatingIfNeeded: raw >> 16)
+    for part in 1...3 {
+        frame[46] = UInt8(part)
+        seal(&frame)
+        check(BLEProfile.serial(frame, name: "?") == (raw >= 501000 ? .nosfet : .veteran), "controller family")
+        _ = decoder.feed(Data(frame), into: &sample, cells: n)
+    }
+    check(sample.bms[0]?.count == n, "BMS page count")
+}
+let legacy: [UInt8] = [0x55,0xAA,2,9,1,2,0xF1,0xFF]
+check(BLEProfile.serial(legacy, name: "?") == .ninebotLegacy, "Ninebot envelope")
+let nine = NinebotLegacyProtocol()
+_ = nine.feed(Data(legacy.prefix(3)), into: &t, cells: 16)
+_ = nine.feed(Data(legacy.dropFirst(3) + legacy), into: &t, cells: 16)
+check(nine.stats.decoded == 2 && nine.pollFrames().isEmpty, "passive Ninebot")
+
+var session = BLESession()
+let a = UUID(), b = UUID(), now = Date()
+session.select(a)
+session.discover(at: now)
+check(session.timedOut(at: now.addingTimeInterval(16)), "discovery timeout")
+session.subscribed()
+session.wrote(at: now)
+check(session.timedOut(at: now.addingTimeInterval(6)), "write timeout")
+session.select(b)
+check(!session.timedOut(at: now.addingTimeInterval(60)) && !session.shouldReconnect(a), "switch resets timers")
+check(session.shouldReconnect(b), "current target reconnects")
+session.stop()
+check(!session.shouldReconnect(b), "manual stop")
+var body = [UInt8](repeating: 0, count: 66)
+body[0] = 0x10
+body[1] = 0x27
+body[40] = 196
+body[4] = 200
+var payload: [UInt8] = [0x14,67,0x84] + body
+payload.append(payload.reduce(0, ^))
+let v2 = InMotionV2Protocol(model: "V12")
+check(v2.feed(Data([0xAA,0xAA] + payload), into: &t, cells: 24) && t.voltage == 100 && t.temperature == 20 && t.speed == 2, "V2 synthetic layout")
+payload[5] ^= 1
+check(!v2.feed(Data([0xAA,0xAA] + payload), into: &t, cells: 24) && v2.stats.checksumErrors == 1, "V2 corrupt XOR")
+let v1 = InMotionV1Protocol(model: "V8")
+var read = v1.pollFrames()[0]
+read[2] ^= 1
+check(!v1.feed(read, into: &t, cells: 20) && v1.stats.checksumErrors == 1, "V1 corrupt sum")
+
+var pack = gw
+pack[18] = 3
+for i in 0..<8 { pack[2+i*2] = 15; pack[3+i*2] = 160 }
+var battery = Telemetry()
+let begode = GotwayProtocol()
+_ = begode.feed(Data(pack), into: &battery, cells: 16)
+check(battery.bms.isEmpty, "Begode partial pack")
+pack[19] = 1
+_ = begode.feed(Data(pack), into: &battery, cells: 16)
+check(battery.bms[1]?.count == 16 && battery.bms[0] == nil, "Begode pack B")
+pack[18] = 7
+pack[2] = 255
+pack[3] = 156
+pack[8] = 0
+pack[9] = 42
+_ = begode.feed(Data(pack), into: &battery, cells: 16)
+check(battery.current == -1 && battery.pwm == 42, "Begode electrical")
+
+let king = KingsongProtocol()
+var info = Telemetry()
+var msg = [UInt8](repeating: 0, count: 20)
+msg[0] = 0xAA
+msg[1] = 0x55
+msg[16] = 0xBB
+let model = Array("KS-S22-0123".utf8)
+msg.replaceSubrange(2..<(2 + model.count), with: model)
+_ = king.feed(Data(msg), into: &info, cells: 14)
+check(info.controllerModel == "KS-S22" && info.firmwareVersion == "1.23", "KS firmware")
+msg[16] = 0xF1
+msg[17] = 1
+msg[2] = 0xA4
+msg[3] = 0x0B
+_ = king.feed(Data(msg), into: &info, cells: 14)
+check(info.packTemperatures[0]?.first == 25, "KS temperature")
+for i in 0..<7 { msg[2+i*2] = 160; msg[3+i*2] = 15 }
+for i in 2...3 {
+    msg[17] = UInt8(i)
+    _ = king.feed(Data(msg), into: &info, cells: 14)
+}
+check(info.bms[0]?.count == 14, "KS two pages")
+
+var can = [UInt8](repeating: 0, count: 16 + 52)
+can.replaceSubrange(0..<4, with: [0x13,1,0x55,0x0F])
+can[12] = 0xFE
+can[14] = 1
+can[28] = 0xE4
+can[29] = 0x0E
+can[32] = 0xE4
+can[33] = 0x0E
+can.replaceSubrange(36..<40, with: [156,255,255,255])
+can[40] = 0x40
+can[41] = 0x1F
+can[60] = 0xD0
+can[61] = 7
+can[64] = 0xE8
+can[65] = 3
+can.append(can.reduce(UInt8(0)) { $0 &+ $1 })
+var wire: [UInt8] = [0xAA,0xAA]
+for byte in can {
+    if [0xAA,0x55,0xA5].contains(byte) { wire.append(0xA5) }
+    wire.append(byte)
+}
+wire += [0x55,0x55]
+var motion = Telemetry()
+check(v1.feed(Data(wire), into: &motion, cells: 20), "InMotion extended")
+check(abs(motion.speed - 3.6) < 0.0001 && motion.current == -1 && motion.tripDistance == 1 && motion.totalDistance == 2, "InMotion V1 units")
+check(InMotionV2Protocol(model: "?").pollFrames().isEmpty, "no unknown polling")
+for modelName in ["V11","V11Y","V12","V12S","V13","V14","P6","V9","X1","V6"] {
+    let source = InMotionV2Protocol(model: modelName)
+    let layout = source.layout!
+    var block = [UInt8](repeating: 0, count: layout.minimum)
+    block[0] = 0x84
+    block[1] = 0x10
+    block[2] = 0x27
+    block[layout.speed] = 100
+    block[layout.temperature] = 196
+    var wrapped: [UInt8] = [0x12, UInt8(block.count + 1), 0x01] + block
+    wrapped.append(wrapped.reduce(0, ^))
+    check(source.feed(Data([0xAA,0xAA] + wrapped), into: &motion, cells: 24) && motion.speed == 1, "V2 layout " + modelName)
+}
+
+let scanID = UUID(uuidString: "ABC12300-0000-0000-0000-000000000000")!
+let anonymous = WheelCatalog.discoveryName(local: nil, cached: nil, previous: nil, id: scanID)
+check(anonymous == "BLE ABC123", "anonymous scan result")
+for advertised in ["V8F-001", "V10-002", "INMOTION V10F"] {
+    let found = WheelCatalog.discoveryName(local: advertised, cached: nil, previous: anonymous, id: scanID)
+    check(WheelCatalog.guess(name: found).brand == .inmotion && WheelCatalog.isInMotionV1(name: found), "legacy discovery")
+    check(WheelCatalog.discoveryName(local: "", cached: nil, previous: found, id: scanID) == found, "preserve name")
+}
+
+let p6 = InMotionV2Protocol(model: "P6-1234")
+check(p6.lightingPacket(.headlight(true)) == nil, "no command before P6 telemetry")
+check(!WheelManualAction.matches("P60") && !WheelManualAction.matches("V10") && WheelManualAction.matches("InMotion P6"), "P6 name boundary")
+var response = [UInt8](repeating: 0, count: 87)
+response[0] = 0x84
+response[1] = 0x10
+response[2] = 0x27
+response[59] = 196
+response[77] = 2
+func statusPacket(_ block: [UInt8]) -> Data {
+    var frame: [UInt8] = [0x14, UInt8(block.count)] + block
+    frame.append(frame.reduce(0, ^))
+    var bytes: [UInt8] = [0xAA,0xAA]
+    for b in frame {
+        if b == 0xAA || b == 0xA5 { bytes.append(0xA5) }
+        bytes.append(b)
+    }
+    return Data(bytes)
+}
+var stationary = Telemetry()
+check(p6.feed(statusPacket(response), into: &stationary, cells: 24) && stationary.lightOn == true, "P6 status bit")
+check(p6.lightingPacket(.headlight(true)) == Data([0xAA,0xAA,0x14,4,0x60,0x50,1,1,0x20]), "P6 headlight on")
+check(p6.lightingPacket(.headlight(false)) == Data([0xAA,0xAA,0x14,4,0x60,0x50,0,0,0x20]), "P6 headlight off")
+check(p6.lightingPacket(.daytime(true)) == nil && p6.lightingPacket(.daytime(false)) == nil, "P6 no blind daytime")
+check(p6.encode(.light(true)).isEmpty && !BLEProfile.inMotionV2.permits(.light(true)), "no automatic light")
+let instant = stationary.timestamp
+let stop = instant.addingTimeInterval(-2)
+check(WheelManualAction.allowed(stationary, since: stop, at: instant), "stationary")
+check(!WheelManualAction.allowed(stationary, since: stop, at: instant.addingTimeInterval(2)), "stale")
+stationary.speed = 2
+check(!WheelManualAction.allowed(stationary, since: stop, at: instant), "moving")
+response[79] = 1
+response[77] = 0
+_ = p6.feed(statusPacket(response), into: &stationary, cells: 24)
+check(stationary.lightOn == false && !WheelManualAction.allowed(stationary, since: stop, at: stationary.timestamp), "controller fault")
+
+let legacyRead = v1.pollFrames()[0]
+let partsV1 = v1.fragments(for: legacyRead, maximum: 20) ?? []
+check(partsV1.map { $0.count } == [20, 1] && Data(partsV1.joined()) == legacyRead, "V1 serial MTU")
+check(v1.fragments(for: read, maximum: 20) == nil, "V1 reject unrelated fragment")
+check(v1.fragments(for: legacyRead, maximum: 22) == [legacyRead], "V1 full write")
+
+let settingsRead = Data([0xAA,0xAA,0x14,2,0x20,0x20,0x16])
+check(p6.pollFrames().last == settingsRead && p6.pollFrames().count == 1, "P6 limited settings reads")
+check(p6.lightingPacket(.volume(70)) == nil, "no volume without readback")
+var configP6 = [UInt8](repeating: 0, count: 51)
+configP6[0] = 0xA0
+configP6[1] = 0x20
+configP6[22] = 156
+configP6[23] = 255
+configP6[29] = 65
+configP6[49] = 33
+let configFrame = statusPacket(configP6)
+let previousTime = stationary.timestamp
+_ = p6.feed(statusPacket(Array(configP6.dropLast())), into: &stationary, cells: 24)
+check(p6.settings == nil, "short settings ignored")
+_ = p6.feed(configFrame.prefix(18), into: &stationary, cells: 24)
+check(!p6.feed(configFrame.dropFirst(18), into: &stationary, cells: 24) && stationary.timestamp == previousTime, "settings do not refresh motion")
+check(p6.settings?.daytime == true && p6.settings?.split == true && p6.settings?.pedalAngle == -1, "P6 flags and signed angle")
+check(p6.lightingPacket(.daytime(false)) == Data([0xAA,0xAA,0x14,3,0x60,0x4E,0,0x39]), "P6 daytime off")
+check(p6.lightingPacket(.daytime(true)) == nil, "P6 no duplicate daytime command")
+var daytimeOffConfig = configP6
+daytimeOffConfig[49] &= 0xDF
+_ = p6.feed(statusPacket(daytimeOffConfig), into: &stationary, cells: 24)
+check(p6.lightingPacket(.daytime(true)) == Data([0xAA,0xAA,0x14,3,0x60,0x4E,1,0x38]), "P6 daytime on")
+_ = p6.feed(configFrame, into: &stationary, cells: 24)
+check(p6.settings?.volume == 65 && p6.lightingPacket(.volume(70)) == Data([0xAA,0xAA,0x14,3,0x60,0x26,70,0x17]), "volume packet")
+check(p6.lightingPacket(.volume(0)) == nil && p6.lightingPacket(.volume(101)) == nil, "volume limits")
+
+func ninebotReply(_ reg: UInt8, _ payload: [UInt8]) -> Data {
+    var bytes: [UInt8] = [0x55, 0xAA, UInt8(payload.count + 2), 9, 1, reg] + payload
+    let checksum = ~bytes.dropFirst(2).reduce(UInt16(0)) { $0 &+ UInt16($1) }
+    bytes.append(UInt8(truncatingIfNeeded: checksum))
+    bytes.append(UInt8(checksum >> 8))
+    return Data(bytes)
+}
+var nineSample = Telemetry()
+let speedReply = ninebotReply(0xB4, [80,0,0x10,0x27])
+check(!nine.feed(speedReply, into: &nineSample, cells: 15), "no speed without voltage")
+check(nine.pollFrames() == [Data([0x55,0xAA,3,9,1,0xBC,6,0x30,0xFF])], "legacy electrical query")
+let nineInfo = ninebotReply(0xBC, [0x70,0x17,156,255,0,0]) + ninebotReply(0xBB, [250,0]) + ninebotReply(0xB7, [232,3,0,0,50,0])
+check(!nine.feed(nineInfo, into: &nineSample, cells: 15), "no synthetic speed")
+check(nine.feed(speedReply, into: &nineSample, cells: 15), "legacy sample")
+check(nineSample.current == -1 && nineSample.voltage == 60 && nineSample.temperature == 25, "legacy electrical")
+check(nineSample.speed == 10 && nineSample.reportedBatteryPercent == 80, "legacy speed")
+check(nineSample.totalDistance == 1 && nineSample.tripDistance == 0.5, "legacy distance")
+
+check(p6.lightingPacket(.volume(80)) == nil, "no large volume jumps")
+check(nine.encode(.requestSettings).isEmpty, "no Ninebot settings writes")
+check(NinebotLegacyProtocol.initialRead == Data([0x55,0xAA,3,9,1,0xBC,6,0x30,0xFF]), "legacy manual read")
+let badNine = NinebotLegacyProtocol()
+var badResponse = speedReply
+badResponse[7] ^= 0x80
+_ = badNine.feed(badResponse, into: &nineSample, cells: 15)
+check(badNine.pollFrames().isEmpty && badNine.stats.checksumErrors == 1, "bad checksum cannot trigger polls")
+
+let valuesV1 = InMotionV1Protocol(model: "V10").pollFrames()[0]
+check(valuesV1 == Data([0xAA,0xAA,0x13,1,0x55,15,255,255,255,255,255,255,255,255,254,5,0,0,0x73,85,85]), "V1 values request")
+check(legacyRead[2] == 0x14 && legacyRead[17] == 1 && legacyRead[18] == 0x75, "V1 remote status")
+check(v1.volumePacket(65) == nil, "V1 no volume without status")
+var statusV1 = [UInt8](repeating: 0, count: 131)
+statusV1[27] = 2
+statusV1[26] = 5
+statusV1[24] = 7
+statusV1[58] = 255
+statusV1[59] = 255
+statusV1[60] = 0x30
+statusV1[61] = 0x75
+statusV1[80] = 1
+statusV1[104] = 1
+statusV1[107] = 14
+statusV1[125] = 0x70
+statusV1[126] = 0x17
+statusV1[129] = 1
+var slowBody: [UInt8] = [0x14,1,0x55,15,131,0,0,0,0,0,0,0,254,5,1,0] + statusV1
+slowBody.append(slowBody.reduce(UInt8(0), &+))
+var slowWire: [UInt8] = [170,170]
+for byte in slowBody {
+    if [170,85,165].contains(byte) { slowWire.append(165) }
+    slowWire.append(byte)
+}
+slowWire += [85,85]
+let beforeStatus = motion.timestamp
+for byte in slowWire {
+    check(!v1.feed(Data([byte]), into: &motion, cells: 20), "status must not generate speed")
+}
+check(motion.timestamp == beforeStatus && v1.settings?.model == "V10F" && v1.settings?.firmware == "2.5.7", "V1 identification")
+check(v1.settings?.volume == 60 && v1.settings?.pedalAngle == -1 && v1.settings?.tiltback == 30, "V1 settings")
+check(v1.settings?.headlight == true && v1.settings?.handleButton == true, "V1 switch bits")
+check(v1.volumePacket(65) == Data([170,170,10,6,85,15,100,25,0,0,0,0,0,0,8,5,0,0,254,85,85]), "V1 volume")
+check(v1.volumePacket(0) == nil && v1.volumePacket(80) == nil, "V1 volume bounds")
+statusV1[107] = 8
+statusV1[104] = 6
+check(InMotionV1Settings(statusV1)?.model == "V8F", "V8F model")
+check(InMotionV1Settings(Array(statusV1.prefix(80))) == nil, "truncated status")
+
+check(v1.ledPacket(true) == Data([170,170,22,1,85,15,178,0,0,0,15,0,0,0,8,5,0,0,73,85,85]), "V1 decorative LEDs")
+check(v1.ledPacket(false) == nil && p6.lightingPacket(.legacyLEDs(true)) == nil, "LED capability gate")
+
+func ksFrame(_ opcode: UInt8, _ payload: [UInt8] = []) -> Data {
+    var frame = [UInt8](repeating: 0, count: 20)
+    frame[0] = 170
+    frame[1] = 85
+    frame.replaceSubrange(2..<(2 + payload.count), with: payload)
+    frame.replaceSubrange(16..<20, with: [opcode, 20, 90, 90])
+    return Data(frame)
+}
+let ksReader = KingsongProtocol()
+var ksLive = Telemetry()
+let ksMotion = ksFrame(0xA9, [0xD0,0x20])
+check(ksReader.pollFrames().isEmpty, "no blind KS polling")
+_ = ksReader.feed(ksMotion, into: &ksLive, cells: 20)
+check(ksReader.pollFrames().isEmpty, "one KS sample insufficient")
+_ = ksReader.feed(ksMotion, into: &ksLive, cells: 20)
+check(ksReader.pollFrames() == [ksFrame(0x9B)], "KS identify")
+let ksBefore = ksLive
+_ = ksReader.feed(ksFrame(0xBB, Array("KS-S22-234".utf8)), into: &ksLive, cells: 20)
+check(ksReader.identified && ksReader.pollFrames() == [ksFrame(0x98)], "KS alarm request")
+_ = ksReader.feed(ksFrame(0xB5, [0,0,15,0,20,0,25,0,30]), into: &ksLive, cells: 20)
+check(ksLive.speedAlarms == [15,20,25] && ksLive.reportedLimit == 30, "KS thresholds")
+_ = ksReader.feed(ksFrame(0xB5, [0,0,15,0,20,0,25,0,255]), into: &ksLive, cells: 20)
+check(ksLive.reportedLimit == 30, "invalid limit ignored")
+check(ksReader.decorationPacket(.magic, enabled: true, sample: ksLive) == nil, "no blind LED write")
+check(ksReader.pollFrames() == [ksFrame(0x6D)], "KS magic request")
+ksReader.didSend(ksFrame(0x6D), at: .now)
+_ = ksReader.feed(ksFrame(0x6E, [1]), into: &ksLive, cells: 20)
+check(ksLive.decorations[.magic]?.enabled == false, "KS magic inverted")
+check(ksReader.decorationPacket(.magic, enabled: true, sample: ksLive) == ksFrame(0x6C, [0]), "KS magic on")
+check(ksReader.pollFrames() == [ksFrame(0x80)], "KS spectra request")
+ksReader.didSend(ksFrame(0x80), at: .now)
+_ = ksReader.feed(ksFrame(0x4A, [1]), into: &ksLive, cells: 20)
+check(ksReader.decorationPacket(.spectra, enabled: false, sample: ksLive) == ksFrame(0x7D, [0]), "KS spectra off")
+check(ksReader.pollFrames() == [ksFrame(0x5B)], "KS palette request")
+ksReader.didSend(ksFrame(0x5B), at: .now)
+var ksB9 = ksFrame(0xB9)
+ksB9[10] = 18
+ksB9[11] = 0
+_ = ksReader.feed(ksB9, into: &ksLive, cells: 20)
+check(ksReader.headlightPacket(.automatic, preserving: 0, sample: ksLive) == ksFrame(0x73, [20,0]), "preserve voice enabled")
+ksB9[11] = 1
+_ = ksReader.feed(ksB9, into: &ksLive, cells: 20)
+check(ksReader.headlightPacket(.off, preserving: 0, sample: ksLive) == nil, "changed voice blocks write")
+check(ksReader.headlightPacket(.off, preserving: 1, sample: ksLive) == ksFrame(0x73, [19,1]), "preserve voice disabled")
+check(ksReader.encode(.light(true)).isEmpty, "no generic KS light writes")
+let ksColors: [UInt8] = [255,0,0, 0,255,0, 0,0,255, 18,52,86]
+_ = ksReader.feed(ksFrame(0x5C, ksColors), into: &ksLive, cells: 20)
+guard let originalKS = ksLive.ledPalette else { fatalError("missing palette") }
+check(originalKS.colors == [0xFF0000,0x00FF00,0x0000FF,0x123456], "RGB order")
+let changedKS = ksReader.palettePacket(originalKS, slot: 1, rgb: 0xABCDEF, sample: ksLive)
+check(changedKS == ksFrame(0x59, [255,0,0,171,205,239,0,0,255,18,52,86]), "preserve other slots")
+check(ksReader.palettePacket(originalKS, slot: 4, rgb: 0, sample: ksLive) == nil, "invalid palette slot")
+ksReader.requestPalette()
+check(ksReader.pollFrames() == [ksFrame(0x5B)], "palette readback")
+ksReader.didSend(ksFrame(0x5B), at: .now)
+_ = ksReader.feed(ksFrame(0x5C, [UInt8](repeating: 1, count: 12)), into: &ksLive, cells: 20)
+check(ksReader.palettePacket(originalKS, slot: 1, rgb: 0xABCDEF, sample: ksLive) == nil, "blocked stale palette")
+check(ksReader.pollFrames() == [ksFrame(0x51)], "magic mode request")
+ksReader.didSend(ksFrame(0x51), at: .now)
+_ = ksReader.feed(ksFrame(0x52, [1]), into: &ksLive, cells: 20)
+check(ksReader.modePacket(.magic, target: .breathing, sample: ksLive) == ksFrame(0x50, [3]), "magic mode selection")
+check(ksReader.pollFrames() == [ksFrame(0x96)], "spectra mode request")
+ksReader.didSend(ksFrame(0x96), at: .now)
+_ = ksReader.feed(ksFrame(0x4D, [3]), into: &ksLive, cells: 20)
+check(ksReader.modePacket(.spectra, target: .automatic, sample: ksLive) == ksFrame(0x97, [0]), "spectra automatic")
+var brightnessRead = ksFrame(0x54)
+brightnessRead[15] = 0xF2
+check(ksReader.pollFrames() == [brightnessRead], "KS brightness request")
+let brightnessResponse = ksFrame(0x54, [0,0,45])
+_ = ksReader.feed(brightnessResponse, into: &ksLive, cells: 20)
+check(ksLive.headlightBrightness == nil, "ignore unsolicited brightness")
+ksReader.didSend(brightnessRead, at: Date().addingTimeInterval(-5))
+_ = ksReader.feed(brightnessResponse, into: &ksLive, cells: 20)
+check(ksLive.headlightBrightness == nil, "ignore stale brightness")
+ksReader.didSend(brightnessRead, at: .now)
+_ = ksReader.feed(brightnessRead, into: &ksLive, cells: 20)
+check(ksLive.headlightBrightness == nil, "reject echo of read")
+_ = ksReader.feed(brightnessResponse, into: &ksLive, cells: 20)
+var brightnessWrite = brightnessRead
+brightnessWrite[4] = 50
+brightnessWrite[14] = 1
+check(ksReader.brightnessPacket(50, from: 45, sample: ksLive) == brightnessWrite, "brightness write")
+check(ksReader.brightnessPacket(55, from: 45, sample: ksLive) == nil, "brightness step")
+check(ksReader.brightnessPacket(50, from: 48, sample: ksLive) == nil, "changed brightness")
+ksReader.requestBrightness()
+check(ksReader.pollFrames() == [brightnessRead], "brightness readback")
+ksReader.didSend(brightnessRead, at: .now)
+_ = ksReader.feed(brightnessWrite, into: &ksLive, cells: 20)
+check(ksLive.headlightBrightness == 45, "write echo cannot confirm")
+_ = ksReader.feed(ksFrame(0x54, [0,0,50]), into: &ksLive, cells: 20)
+check(ksLive.headlightBrightness == 50, "confirmed brightness")
+check(ksReader.pollFrames().isEmpty && !ksLive.advancesRide(from: ksBefore), "KS no duplicate ride events")
+_ = ksReader.feed(ksFrame(0x4A, [0]), into: &ksLive, cells: 20)
+check(ksLive.decorations[.spectra]?.enabled == true, "unsolicited LED response ignored")
+ksReader.requestReadback(.spectra)
+check(ksReader.pollFrames() == [ksFrame(0x80)], "explicit KS readback")
+ksReader.didSend(ksFrame(0x80), at: .now)
+_ = ksReader.feed(ksFrame(0x4A, [0]), into: &ksLive, cells: 20)
+check(ksLive.decorations[.spectra]?.enabled == false, "KS readback confirmed")
+_ = ksReader.feed(ksFrame(0xBB, Array("KS-TEST-100".utf8)), into: &ksLive, cells: 20)
+check(!ksReader.identified && ksLive.headlightBrightness == nil && ksLive.decorations.isEmpty && ksReader.pollFrames().isEmpty, "unknown model stops polling")
+
+var ksPacks = Telemetry()
+let packA = ksFrame(0xF1, [0xD0,0x20,156,255, 0xE8,3, 0xD0,7, 42,0, 0xC4,9])
+var pageA = packA
+pageA[17] = 0
+_ = ksReader.feed(pageA, into: &ksPacks, cells: 20)
+check(ksPacks.packStatus[0]?.charge == 50 && ksPacks.packStatus[0]?.health == 80, "KS pack ratios")
+check(ksPacks.packStatus[0]?.voltage == 84 && ksPacks.packStatus[0]?.current == -1, "KS pack electrical")
+var pageB = pageA
+pageB[16] = 0xF2
+pageB[8] = 0
+pageB[9] = 0
+_ = ksReader.feed(pageB, into: &ksPacks, cells: 20)
+check(ksPacks.packStatus[1]?.charge == nil && ksPacks.packStatus[0]?.charge == 50, "independent packs, no division by zero")
+
+func ksReplay(_ delay: Int) throws -> Telemetry {
+    func recorded(_ t: Int, _ direction: String, _ bytes: Data) -> BLERecording.Frame {
+        .init(t: t, d: direction, hex: bytes.map { String(format: "%02X", $0) }.joined(separator: " "))
+    }
+    let frames = [
+        recorded(0, "<", ksMotion),
+        recorded(100, "<", ksMotion),
+        recorded(200, "<", ksFrame(0xBB, Array("KS-S22-234".utf8))),
+        recorded(250, ">", ksFrame(0x6D)),
+        recorded(250 + delay, "<", ksFrame(0x6E, [0]))
+    ]
+    return try BLERecording(profile: .kingsong, name: "test", cells: 30, frames: frames).replay().0
+}
+let replayInTime = try ksReplay(100)
+let replayLate = try ksReplay(3100)
+check(replayInTime.decorations[.magic]?.enabled == true && replayLate.decorations.isEmpty, "recorded timing window")
+
+let ksLog = try Data(contentsOf: URL(fileURLWithPath: "docs/synthetic/kingsong-settings.json"))
+let (ksCaptured, ksStats) = try JSONDecoder().decode(BLERecording.self, from: ksLog).replay()
+check(ksStats.rejected == 1 && ksCaptured.decorations[.magic]?.enabled == false, "late response ignored")
+check(ksCaptured.decorationModes[.spectra]?.mode == .breathing, "captured spectra mode")
+check(ksCaptured.ledPalette?.colors.last == 0x123456, "captured palette")
+check(ksCaptured.packStatus[1]?.charge == 60 && ksCaptured.packCycles[0] == 42, "pack summary")
+
+let legacyLamp = InMotionV1Protocol(model: "V10F")
+var lampSample = Telemetry()
+_ = legacyLamp.feed(Data(wire), into: &lampSample, cells: 20)
+_ = legacyLamp.feed(Data(slowWire), into: &lampSample, cells: 20)
+check(legacyLamp.headlightPacket(false) == Data([170,170,13,1,85,15,0,0,0,0,0,0,0,0,8,5,0,0,127,85,85]), "V1 lamp off")
+check(legacyLamp.headlightPacket(true) == nil, "no duplicate V1 lamp write")
+
+guard let lampOff = legacyLamp.headlightPacket(false),
+      let lampParts = legacyLamp.controlFragments(lampOff, maximum: 20) else { fatalError("missing V8 lamp frames") }
+check(lampParts.map { $0.count } == [19, 2] && lampParts[1] == Data([85,85]), "V8 short channel delimiter")
+check(Data(lampParts.joined()) == lampOff, "V8 fragmented command preserves bytes")
+check(legacyLamp.controlFragments(lampOff, maximum: 21) == nil, "V8 full channel single write")
+check(legacyLamp.controlFragments(lampOff, maximum: 19) == nil, "unsupported short channel")
+check(legacyLamp.controlFragments(legacyRead, maximum: 20) == nil, "reject V1 read as control")
+
+for control in [legacyLamp.volumePacket(65), legacyLamp.ledPacket(true)] {
+    guard let packet = control, let chunks = legacyLamp.controlFragments(packet, maximum: 20) else {
+        fatalError("missing V8 control")
+    }
+    check(chunks.map { $0.count } == [19,2] && Data(chunks.joined()) == packet, "V8 volume and LED fragments")
+    var corrupted = packet
+    corrupted[7] ^= 1
+    check(legacyLamp.controlFragments(corrupted, maximum: 20) == nil, "V8 reject unknown control")
+}
+
+for firmware in [501001, 8001] {
+    var frame = [UInt8](repeating: 0, count: 87)
+    frame.replaceSubrange(0..<6, with: [0xDC,0x5A,0x5C,83,0x27,0x10])
+    frame[28] = UInt8(truncatingIfNeeded: firmware >> 8)
+    frame[29] = UInt8(truncatingIfNeeded: firmware)
+    frame[30] = UInt8(firmware >> 16)
+    frame[46] = 8
+    frame.replaceSubrange(24..<28, with: [0,245,1,44])
+    frame[31] = 3
+    frame[57] = 128
+    frame[61] = 1
+    frame[53] = 85
+    frame[55] = 45
+    frame[63] = 128
+    seal(&frame)
+    let nosfet = firmware == 501001
+    let decoder = VeteranProtocol(brand: nosfet ? .nosfet : .leaperkim)
+    var sample = Telemetry()
+    frame[55] ^= 1
+    _ = decoder.feed(Data(frame), into: &sample, cells: 24)
+    check(sample.veteranSettings == nil, "invalid config CRC")
+    frame[55] ^= 1
+    _ = decoder.feed(Data(frame), into: &sample, cells: 24)
+    guard let s = sample.veteranSettings else { fatalError("missing page 8") }
+    check(sample.firmwareVersion == (nosfet ? "501.0.1" : "8.0.1"), "formatted firmware")
+    check(sample.controllerSpeedAlarm == 24.5 && sample.reportedLimit == 30, "independent speed thresholds")
+    check(sample.pedals == .hard && s.highSpeedMode == true && s.transport == nil, "controller flags")
+    check(VeteranSettings(Bytes(frame), firmware: firmware, brand: nosfet ? .leaperkim : .nosfet) == nil, "wrong family on valid page 8")
+    check(s.beeper == nil && s.brightness == 45 && s.packet(.lamp(false)) == nil, "page 8 fields")
+    let lamp = nosfet ? Data([76,107,65,112,13,1,128,128,1,0x57,0xed,0x3b,0xd5])
+                      : Data([76,100,65,112,13,1,0,128,1,0x6f,0xf8,0x32,0xf9])
+    check(s.packet(.lamp(true)) == lamp, "controller lamp channel")
+    check(s.packet(.brightness(50))?.suffix(4) == Data([0xec,0x94,0x52,0xc7]), "backlight CRC")
+    check(s.packet(.display(1))?.suffix(4) == Data([0x1f,0xf9,0x6e,0x85]), "units CRC")
+    check(s.pwmThreshold == 85 && s.packet(.beeper(5)) == nil, "PWM and absent beeper")
+    frame[63] = 50
+    seal(&frame)
+    _ = decoder.feed(Data(frame), into: &sample, cells: 24)
+    let beeps = sample.veteranSettings?.packet(.beeper(55))
+    check(beeps?.count == 28 && beeps?.suffix(4) == Data([0xca,0xb8,0x72,0x66]), "beeper CRC")
+    check(sample.veteranSettings?.packet(.beeper(60)) == nil, "no large beeper jumps")
+    frame[46] = 2
+    frame[47] = 55
+    seal(&frame)
+    _ = decoder.feed(Data(frame), into: &sample, cells: 24)
+    check(sample.lateralCutoff == 55 && sample.pedalTiltDegrees == nil, "lateral angle on page 2")
+    frame[46] = 0
+    frame[67] = 255
+    frame[68] = 131
+    seal(&frame)
+    _ = decoder.feed(Data(frame), into: &sample, cells: 24)
+    check(sample.pedalTiltDegrees == -1.25 && sample.lateralCutoff == 55, "signed pedal angle")
+    frame[46] = 2
+    frame[47] = 128
+    seal(&frame)
+    _ = decoder.feed(Data(frame), into: &sample, cells: 24)
+    check(sample.lateralCutoff == nil, "unknown cutoff")
+    check(s.packet(.display(2)) == nil && s.packet(.brightness(101)) == nil, "controller bounds")
+    sample.bms[0] = [4.1]
+    frame[29] ^= 1
+    frame[31] = 128
+    frame[24] = 255
+    seal(&frame)
+    _ = decoder.feed(Data(frame), into: &sample, cells: 24)
+    check(sample.veteranSettings == nil && sample.bms.isEmpty && sample.pedalTiltDegrees == nil, "no cross-firmware settings")
+    check(sample.controllerSpeedAlarm == nil && sample.pedals == nil, "unknown data unavailable")
+}
+for name in ["V11Y","V13","V14"] {
+    let decoder = InMotionV2Protocol(model: name)
+    var sample = Telemetry()
+    var live = [UInt8](repeating: 0, count: 88)
+    live[0] = 0x84
+    live[1] = 16
+    live[2] = 39
+    live[59] = 196
+    if name == "V14" {
+        _ = decoder.feed(statusPacket(Array(live.dropLast())), into: &sample, cells: 24)
+        check(!decoder.receivedLightingStatus, "V14 truncated")
+    }
+    _ = decoder.feed(statusPacket(live), into: &sample, cells: 24)
+    check(decoder.lightingPacket(.headlight(true)) == Data([170,170,20,3,96,80,1,0x26]), "V series lamp")
+    var cfg = [UInt8](repeating: 0, count: 40)
+    cfg[0] = 160
+    cfg[1] = 32
+    cfg[17] = 45
+    _ = decoder.feed(statusPacket(cfg), into: &sample, cells: 24)
+    check((decoder.lightingPacket(.volume(50)) != nil) == (name != "V11Y"), "volume by model")
+    check(decoder.lightingPacket(.daytime(true)) == Data([170,170,20,3,96,45,1,0x5b]), "daytime")
+    check(decoder.lightingPacket(.p6Light(.tail(true))) == nil, "P6 only")
+}
+check(p6.settings?.control(.logo(5)) == [0x44,5], "P6 logo")
+check(p6.settings?.control(.tail(true)) == [0x3b,1], "P6 rear light")
+check(p6.settings?.control(.indicators(4)) == [0x30,4], "P6 indicators")
+check(p6.settings?.control(.indicators(5)) == nil, "P6 unknown mode")
+
+var speedAlert = SpeedWarning()
+check(SpeedWarning.threshold(configured: 24, personal: 16) == 16, "earlier personal threshold")
+check(SpeedWarning.threshold(configured: 24, personal: 35) == 24, "retain global warning")
+check(!speedAlert.crossed(speed: 23, threshold: 24), "below speed threshold")
+check(speedAlert.crossed(speed: 24, threshold: 24), "alert at threshold")
+check(!speedAlert.crossed(speed: 23.9, threshold: 24) && !speedAlert.crossed(speed: 25, threshold: 24), "no repeated alert")
+check(!speedAlert.crossed(speed: 22, threshold: 24) && speedAlert.crossed(speed: 25, threshold: 24), "rearm warning")
+
+var rideV1 = statusV1 + [0,1]
+rideV1[124] = 96
+check(InMotionV1Settings(rideV1)?.pedalSensitivity == 50, "V1 pedal sensitivity")
+check(InMotionV1Settings(rideV1)?.ridingMode == 1, "V1 riding mode")
+rideV1[124] = 255
+check(InMotionV1Settings(rideV1)?.pedalSensitivity == nil && InMotionV1Settings(statusV1)?.ridingMode == nil, "V1 invalid or missing fields")
+var rideP6 = configP6
+rideP6.replaceSubrange(16..<22, with: [0x28,0x23,0x40,0x1F,0x34,0x21])
+let rideSnapshot = P6Settings(Bytes(rideP6))
+check(rideSnapshot?.dynamicPWM == 90 && rideSnapshot?.pwmAlarm1 == 80 && rideSnapshot?.pwmAlarm2 == 85, "P6 PWM triplet")
+rideP6[17] = 255
+check(P6Settings(Bytes(rideP6))?.dynamicPWM == nil, "P6 invalid PWM")
+
+rideP6[26] = 0x11
+rideP6[27] = 35
+rideP6[28] = 55
+check(P6Settings(Bytes(rideP6))?.pedals.sensitivity == 55, "P6 active pedal mode")
+var rideV = [UInt8](repeating: 0, count: 40)
+rideV.replaceSubrange(0..<6, with: [160,32,0xc4,9,0xd0,7])
+rideV.replaceSubrange(10..<15, with: [156,255,0,45,65])
+let v14Ride = InMotionVSettings(Bytes(rideV), model: "V14")
+check(v14Ride?.pedalAngle == -1 && v14Ride?.pedals.sensitivity == 45, "V14 signed tilt and sensitivity")
+check(v14Ride?.tiltback == 25 && v14Ride?.speedAlarm == 20, "V14 speed settings")
+rideV[12] = 2
+let v13Ride = InMotionVSettings(Bytes(rideV), model: "V13")
+check(v13Ride?.pedals.sensitivity == nil && v13Ride?.speedAlarm == nil, "V13 unknown mode and no V14 alarm")
+
+let outputDecoder = KingsongProtocol()
+var outputSample = Telemetry()
+let outputTime = Date()
+var outputFrame = ksFrame(0xF5)
+outputFrame[15] = 82
+_ = outputDecoder.feed(outputFrame, into: &outputSample, cells: 20, at: outputTime)
+check(outputSample.hasPWM(.kingsong) && outputSample.pwm == 82, "fresh KS output")
+outputFrame[15] = 255
+_ = outputDecoder.feed(outputFrame, into: &outputSample, cells: 20, at: outputTime.addingTimeInterval(2))
+check(outputSample.pwm == 82, "invalid KS output does not saturate")
+_ = outputDecoder.feed(ksMotion, into: &outputSample, cells: 20, at: outputTime.addingTimeInterval(4))
+check(!outputSample.hasPWM(.kingsong), "stale KS output expires during telemetry")
+
+let customWarnings = WheelWarnings(speed: 32, pwm: 78)
+check(customWarnings.valid && customWarnings.effectivePWM(winter: true, rain: true) == 58, "wheel-specific PWM modifiers")
+check(!WheelWarnings(speed: 0, pwm: 80).valid && !WheelWarnings(speed: 24, pwm: 101).valid, "reject invalid alerts")
+var wheelA = KnownWheel(id: UUID(), name: "Test", brand: .nosfet, model: "Apex", cells: 36, capacityWh: 2400,
+                        serial: "", odometerKm: 0, lastBattery: 0, lastSeen: .now, kmhPerVolt: 0.6)
+let oldGarage = try JSONEncoder().encode(wheelA)
+var wheelB = try JSONDecoder().decode(KnownWheel.self, from: oldGarage)
+wheelB.id = UUID()
+wheelA.warnings = customWarnings
+let newGarage = try JSONEncoder().encode([wheelA, wheelB])
+let restoredGarage = try JSONDecoder().decode([KnownWheel].self, from: newGarage)
+check(restoredGarage[0].warnings == customWarnings && restoredGarage[1].warnings == nil, "independent alerts and old garage decoding")
+
+let referenceID = [("Modèle", "Apex"), ("Firmware", "501.0.1"), ("Protocole", "nosfet")]
+guard let initialReading = ControllerReference(rows: referenceID + [("Volume", "40 %"), ("PWM", "80 %")]),
+      let newReading = ControllerReference(rows: referenceID + [("Volume", "45 %"), ("LED", "Actives")]),
+      let differentVersion = ControllerReference(rows: [("Modèle", "Apex"), ("Firmware", "501.0.2"), ("Protocole", "nosfet"), ("Volume", "45 %")]) else {
+    fatalError("invalid test reference")
+}
+let differences = initialReading.compare(with: newReading)
+check(differences?.common == 1 && differences?.missing == 1 && differences?.changes == ["Volume · 40 % → 45 %"], "compare only common settings")
+check(initialReading.compare(with: differentVersion) == nil, "no cross-firmware comparison")
+check(ControllerReference(rows: referenceID) == nil && ControllerReference(rows: referenceID + [("PWM", "80"), ("PWM", "81")]) == nil, "no empty or ambiguous reference")
+wheelA.controllerReference = initialReading
+let savedWheel = try JSONDecoder().decode(KnownWheel.self, from: JSONEncoder().encode(wheelA))
+check(savedWheel.controllerReference == initialReading && wheelB.controllerReference == nil, "reference belongs to one wheel")
+
+let controlDevice = UUID()
+let controlSession = UUID()
+func controlID(_ device: UUID, _ session: UUID, _ version: String) -> WheelControlIdentity {
+    WheelControlIdentity(device: device, connection: session, profile: .inMotionV1,
+                         model: "V8", firmware: version, firmwareCode: nil)
+}
+let originalID = controlID(controlDevice, controlSession, "1.0")
+let choice = WheelProposal(action: .volume(65), identity: originalID, stoppedSince: stop,
+                           originalLevel: 60, packet: Data([65]), created: instant)
+func acceptsChoice(_ id: WheelControlIdentity?, _ level: Int = 60, _ delta: Double = 1) -> Bool {
+    choice.valid(identity: id, stoppedSince: stop, level: level, packet: Data([65]), at: instant.addingTimeInterval(delta))
+}
+check(acceptsChoice(originalID) && !acceptsChoice(nil), "only connected session can confirm")
+check(!acceptsChoice(controlID(controlDevice, UUID(), "1.0")), "same wheel reconnected")
+check(!acceptsChoice(controlID(UUID(), controlSession, "1.0")), "different wheel")
+check(!acceptsChoice(controlID(controlDevice, controlSession, "1.1")), "changed firmware")
+check(!acceptsChoice(originalID, 63) && !acceptsChoice(originalID, 60, 16), "new level or expired confirmation")
+check(!choice.valid(identity: originalID, stoppedSince: instant, level: 60, packet: Data([65]), at: instant), "movement since tap")
+check(!choice.valid(identity: originalID, stoppedSince: stop, level: 60, packet: Data([64]), at: instant), "different frame")
+
+// Automatic reconnection is based on the saved Bluetooth identifiers, never names.
+let garageA = UUID(), garageB = UUID(), unknownWheel = UUID()
+let garageIDs = [garageA, garageB]
+let nearbyIDs: Set<UUID> = [garageA, garageB, unknownWheel]
+check(GarageReconnect.candidates(known: garageIDs + [garageA], available: nearbyIDs, pending: [], active: nil, paused: false) == garageIDs, "arm every saved wheel once")
+check(GarageReconnect.candidates(known: garageIDs, available: [garageB], pending: [], active: nil, paused: false) == [garageB], "missing first wheel does not block second")
+check(GarageReconnect.candidates(known: garageIDs, available: nearbyIDs, pending: [garageA], active: nil, paused: false) == [garageB], "preserve restored connection request")
+check(GarageReconnect.candidates(known: garageIDs, available: nearbyIDs, pending: [], active: garageB, paused: false).isEmpty, "no automatic switching")
+check(GarageReconnect.candidates(known: garageIDs, available: nearbyIDs, pending: [], active: nil, paused: true).isEmpty, "manual disconnect cancels waiting")
+check(GarageReconnect.accept(garageB, known: garageIDs, pending: Set(garageIDs), active: nil, paused: false), "second known wheel connects first")
+check(!GarageReconnect.accept(garageA, known: garageIDs, pending: Set(garageIDs), active: garageB, paused: false), "late callback cannot replace active wheel")
+check(!GarageReconnect.accept(garageA, known: garageIDs, pending: Set(garageIDs), active: nil, paused: true), "manual picker wins")
+check(!GarageReconnect.accept(unknownWheel, known: garageIDs, pending: nearbyIDs, active: nil, paused: false), "ignore unknown restored device")
+
+var savedA = restoredGarage[0]
+savedA.profileWarnings = ["rain": customWarnings]
+savedA.lastProfile = "rain"
+savedA.batteryHistory = [PackSnapshot(date: .now, internalResistance: 61, whPerKmAt20: 24, capacityWh: 2310)]
+let savedWheels = try JSONDecoder().decode([KnownWheel].self, from: JSONEncoder().encode([savedA, wheelB]))
+check(savedWheels[0].profileWarnings?["rain"] == customWarnings && savedWheels[0].lastProfile == "rain", "persist per-profile warnings")
+check(savedWheels[0].batteryHistory?.first?.capacityWh == 2310 && savedWheels[1].batteryHistory == nil, "independent battery histories")
+check(savedWheels[1].profileWarnings == nil && savedWheels[1].lastProfile == nil, "legacy wheel without profiles")
+
+var observation = ControlCheck(request: choice, result: "test", confirmed: false)
+check(observation.observed == nil && !observation.confirmed, "unknown outcome is not success")
+observation.observed = true
+check(!observation.confirmed && !observation.summary.contains(choice.identity.device.uuidString), "manual observation cannot confirm a packet or expose a device UUID")
+
+var packCheck = Telemetry()
+packCheck.bms = [0: [4, 4.01], 1: [3.8, 3.82]]
+packCheck.cellDates = [0: instant, 1: instant.addingTimeInterval(30)]
+packCheck.temperatureDates[0] = instant
+packCheck.packTemperatures[0] = [22]
+check(abs((packCheck.maximumCellGap ?? 0) - 20) < 0.001, "compare cells within each pack")
+packCheck.expirePacks(at: instant.addingTimeInterval(61))
+check(packCheck.bms[0] == nil && packCheck.bms[1] != nil && packCheck.packTemperatures.isEmpty, "expire stale BMS pages independently")
+packCheck.expirePacks(at: instant.addingTimeInterval(91))
+check(packCheck.maximumCellGap == nil && packCheck.cellVoltages.isEmpty, "unknown gap is not zero")
+
+var checkSample = Telemetry()
+checkSample.sampleReceived = true
+checkSample.timestamp = instant
+checkSample.voltage = 80
+func evaluateReturn(_ sample: Telemetry, pending: Bool = false, offset: Double = 0.1,
+                    subscribed: Bool = true) -> WheelProposal.ReadbackState {
+    choice.readback(identity: originalID, stoppedSince: stop, sample: sample, subscribed: subscribed,
+                    awaitingWrite: pending, sent: instant, now: instant.addingTimeInterval(offset))
+}
+check(evaluateReturn(checkSample, pending: true) == .waiting, "early value waits for GATT completion")
+check(evaluateReturn(checkSample) == .eligible, "GATT completion allows value comparison only")
+check(evaluateReturn(checkSample, offset: 1.1) == .waiting, "stale sample waits for fresh wheel data")
+check(evaluateReturn(checkSample, offset: 3.1) == .expired, "no confirmation after timeout")
+check(evaluateReturn(checkSample, subscribed: false) == .interrupted, "notification loss cancels validation")
+checkSample.speed = 3
+check(evaluateReturn(checkSample) == .interrupted, "movement invalidates pending result")
+checkSample.speed = 0
+checkSample.errorCode = "error"
+check(evaluateReturn(checkSample) == .interrupted, "controller error invalidates pending result")
+
+func captureHex(_ data: Data) -> String {
+    data.map { String(format: "%02X", $0) }.joined(separator: " ")
+}
+let p6Log = BLERecording(profile: .inMotionV2, name: "P6", cells: 24, frames: [
+    .init(t: 0, d: "<", hex: captureHex(statusPacket(response))),
+    .init(t: 100, d: "<", hex: captureHex(configFrame)),
+    .init(t: 101, d: ">", hex: captureHex(statusPacket(daytimeOffConfig)))
+])
+let recoveredSettings = try p6Log.inspect()
+check(recoveredSettings.p6?.volume == 65 && recoveredSettings.p6?.daytime == true,
+      "offline inspection retains received values and ignores outgoing settings")
+check(recoveredSettings.legacy == nil && recoveredSettings.modern == nil, "P6 does not borrow other model settings")
+
+let incompleteReference = ControllerReference(rows: [("Modèle", "P6"), ("Firmware", "Non reçu"), ("Protocole", "inMotionV2"), ("Volume", "65 %")])
+if let incompleteReference {
+    check(incompleteReference.compare(with: incompleteReference) == nil, "no inferred firmware match")
+} else { fatalError("missing manual reference") }
+
+let interruptedP6 = InMotionV2Protocol(model: "P6")
+var interruptedSample = Telemetry()
+let nextStatusBytes = statusPacket(response)
+let brokenPrefix = Data([0xAA, 0xAA, 0x14, 1, 0x84, 0xAA])
+check(!interruptedP6.feed(brokenPrefix, into: &interruptedSample, cells: 24), "split header is held")
+check(interruptedP6.feed(Data(nextStatusBytes.dropFirst()), into: &interruptedSample, cells: 24), "recover split header after truncated frame")
+check(interruptedP6.stats.rejected == 1, "truncation is counted once")
+var damagedStream = Data()
+for _ in 0..<120 { damagedStream.append(contentsOf: [0xAA, 0xAA, 0x14, 1, 0x84, 0]) }
+damagedStream.append(nextStatusBytes)
+check(interruptedP6.feed(damagedStream, into: &interruptedSample, cells: 24) && interruptedP6.stats.checksumErrors == 120,
+      "recover a good packet after repeated corrupt packets")
+
+for (label, active) in [("avant", false), ("apres", true)] {
+    let source = URL(fileURLWithPath: "docs/synthetic/comparison/V8-\(label).json")
+    let capture = try JSONDecoder().decode(BLERecording.self, from: Data(contentsOf: source))
+    let reading = try capture.inspect()
+    check(reading.telemetry.sampleReceived && reading.legacy?.model == "V8", "V8 offline identity " + label)
+    check(reading.legacy?.headlight == active && reading.legacy?.leds == active &&
+          reading.legacy?.volume == (active ? 65 : 60), "V8 offline switches and volume " + label)
+}

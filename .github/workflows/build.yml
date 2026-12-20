@@ -1,0 +1,62 @@
+# Compile Gyra sur un Mac de GitHub et fournit l’IPA (non signée) en téléchargement.
+# Installe-la avec Sideloadly ou AltStore, qui la signent avec ton identifiant Apple.
+name: Build IPA
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    # Mac Intel : les Mac Apple Silicon de GitHub sont saturés (« job was not acquired »).
+    runs-on: macos-15-intel
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Choisir le Xcode le plus récent
+        run: |
+          XC=$(ls -d /Applications/Xcode_*.app 2>/dev/null | grep -v beta | sort -V | tail -1)
+          if [ -n "$XC" ]; then sudo xcode-select -s "$XC"; fi
+          xcodebuild -version
+
+      - name: Tests BLE synthétiques
+        run: bash tools/test-ble.sh
+
+      - name: Générer le projet Xcode
+        run: |
+          export HOMEBREW_NO_AUTO_UPDATE=1
+          command -v xcodegen || brew install xcodegen
+          xcodegen generate
+
+      - name: Compiler
+        run: |
+          set -o pipefail
+          xcodebuild -project Gyra.xcodeproj -scheme Gyra -configuration Release \
+            -sdk iphoneos -destination 'generic/platform=iOS' -derivedDataPath build \
+            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" \
+            CURRENT_PROJECT_VERSION=$((100 + GITHUB_RUN_NUMBER)) \
+            build 2>&1 | tee build.log | xcbeautify --renderer github-actions
+
+      - name: Erreurs de compilation
+        if: failure()
+        run: grep -E "error:" build.log | sort -u | head -150 || true
+
+      - name: Créer l’IPA
+        run: |
+          mkdir -p Payload
+          cp -R build/Build/Products/Release-iphoneos/Gyra.app Payload/
+          zip -qry Gyra.ipa Payload
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Gyra2-iOS-unsigned
+          path: Gyra.ipa
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: build-log
+          path: build.log

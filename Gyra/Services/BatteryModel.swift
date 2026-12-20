@@ -1,0 +1,132 @@
+import Foundation
+
+/// Vrai pourcentage de batterie : énergie réellement consommée (il ne plonge plus en côte),
+/// capacité du pack apprise toute seule, résistance interne et autonomie prédite.
+@MainActor
+final class BatteryModel {
+    private(set) var truePercent: Double = 0
+    private(set) var capacityWh: Double = 2700
+    private(set) var internalResistance: Double = 0       // mΩ, pack
+    private(set) var whPerKm: Double = 20
+    private(set) var cellGapMV: Double = 0
+
+    private var energyLeftWh: Double = 0
+    private var anchored = false
+    private var anchorVoltPercent: Double = 0
+    private var energySinceAnchor: Double = 0
+    private var lastSample: (date: Date, v: Double, i: Double)?
+    private var irSamples: [Double] = []
+    private var consumption: [(km: Double, wh: Double)] = []
+    private var wasUsingTrip: Bool?
+    private var integratedKm = 0.0
+    private var lastKm: Double?
+    private var whSinceKm: Double = 0
+    private var restStart: Date?
+
+    func reset(capacityWh: Double) {
+        self.capacityWh = capacityWh
+        truePercent = 0
+        internalResistance = 0
+        cellGapMV = 0
+        whPerKm = 20
+        lastSample = nil
+        irSamples = []
+        whSinceKm = 0
+        restStart = nil
+        wasUsingTrip = nil
+        integratedKm = 0
+        anchored = false
+        consumption = []
+        lastKm = nil
+    }
+
+    func ingest(_ t: Telemetry, wheel: KnownWheel) {
+        guard t.voltage > 0 else { return }
+        let now = t.timestamp
+        let vPct = wheel.voltagePercent(t.voltage)
+        let dt = lastSample.map { now.timeIntervalSince($0.date) } ?? 0
+
+        if dt > 5 || dt < 0 {
+            restStart = nil; anchored = false; lastKm = nil; whSinceKm = 0
+        }
+        if !anchored, t.voltage > 0 {
+            energyLeftWh = capacityWh * vPct / 100
+            anchorVoltPercent = vPct
+            energySinceAnchor = 0
+            anchored = true
+        }
+
+        // Intégration de l’énergie (la charge fait remonter).
+        if dt > 0, dt < 2 {
+            integratedKm += t.speed * dt / 3600
+            let wh = t.power * dt / 3600
+            energyLeftWh = max(0, min(capacityWh, energyLeftWh - wh))
+            energySinceAnchor += wh
+            whSinceKm += max(0, wh)
+        }
+
+        // Au repos (courant faible pendant 30 s) : recalage doux sur la tension, et apprentissage de la capacité.
+        if abs(t.current) < 1.5, t.speed < 0.5 {
+            if restStart == nil { restStart = now }
+            if let r = restStart, now.timeIntervalSince(r) > 30 {
+                let drop = anchorVoltPercent - vPct
+                if !t.currentEstimated, drop > 20, energySinceAnchor > 50 {
+                    let learned = energySinceAnchor / (drop / 100)
+                    if learned > capacityWh * 0.6, learned < capacityWh * 1.4 { capacityWh = capacityWh * 0.9 + learned * 0.1 }
+                    anchorVoltPercent = vPct
+                    energySinceAnchor = 0
+                }
+                energyLeftWh = energyLeftWh * 0.98 + capacityWh * vPct / 100 * 0.02
+            }
+        } else {
+            restStart = nil
+        }
+
+        // Résistance interne : ΔV / ΔI sur un changement rapide de courant.
+        if !t.currentEstimated, let last = lastSample, dt > 0, dt < 0.5 {
+            let di = t.current - last.i, dv = last.v - t.voltage
+            if di > 10, dv > 0 {
+                irSamples.append(dv / di * 1000)
+                if irSamples.count > 200 { irSamples.removeFirst() }
+                internalResistance = irSamples.sorted()[irSamples.count / 2]
+            }
+        }
+        lastSample = (now, t.voltage, t.current)
+
+        // Consommation glissante sur les 5 derniers km.
+        if wasUsingTrip != t.tripReceived { lastKm = nil; whSinceKm = 0 }
+        wasUsingTrip = t.tripReceived
+        let odometer = t.tripReceived ? t.tripDistance : integratedKm
+        if let lastKm, odometer < lastKm { self.lastKm = nil; whSinceKm = 0 }
+        if let lk = lastKm {
+            if odometer - lk >= 0.25 {
+                if whSinceKm > 0 { consumption.append((odometer - lk, whSinceKm)) }
+                if consumption.count > 20 { consumption.removeFirst() }
+                lastKm = odometer; whSinceKm = 0
+                let km = consumption.reduce(0) { $0 + $1.km }, wh = consumption.reduce(0) { $0 + $1.wh }
+                if km > 0.5 { whPerKm = max(8, min(60, wh / km)) }
+            }
+        } else { lastKm = odometer }
+
+        cellGapMV = t.maximumCellGap ?? 0
+        truePercent = capacityWh > 0 ? energyLeftWh / capacityWh * 100 : vPct
+    }
+
+    /// Autonomie restante, corrigée par le froid et la charge embarquée.
+    func rangeKm(temperature: Double, extraKg: Double, rain: Bool) -> Double {
+        var perKm = whPerKm
+        if temperature < 5 { perKm *= 1.12 }
+        perKm += extraKg * 0.35
+        if rain { perKm *= 1.08 }
+        return max(0, energyLeftWh * 0.95 / perKm)
+    }
+
+    /// Pourcentage à l’arrivée pour une distance donnée, et vitesse économe conseillée.
+    func reach(distanceKm: Double, extraKg: Double) -> (arrivalPercent: Double, ecoSpeed: Double?) {
+        let need = distanceKm * (whPerKm + extraKg * 0.35) * 1.1
+        let arrival = (energyLeftWh - need) / max(1, capacityWh) * 100
+        if arrival >= 30 { return (arrival, nil) }
+        let eco = max(15, min(24, 25 - (30 - arrival) / 2))
+        return (arrival, eco)
+    }
+}

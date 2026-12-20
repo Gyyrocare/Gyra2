@@ -1,0 +1,101 @@
+# Gyra — projet Xcode généré par XcodeGen.
+# Sur le Mac :  brew install xcodegen  puis  xcodegen generate  dans ce dossier.
+name: Gyra
+options:
+  bundleIdPrefix: be.gyrocare
+  deploymentTarget:
+    iOS: "18.0"
+  createIntermediateGroups: true
+  developmentLanguage: fr
+settings:
+  base:
+    SWIFT_VERSION: "5.0"
+    MARKETING_VERSION: "3.0"
+    CURRENT_PROJECT_VERSION: "1"
+    DEVELOPMENT_TEAM: ""            # ton Team ID Apple Developer
+    LOCALIZATION_PREFERS_STRING_CATALOGS: YES
+    SWIFT_EMIT_LOC_STRINGS: YES
+    ENABLE_USER_SCRIPT_SANDBOXING: YES
+targets:
+  Gyra:
+    type: application
+    platform: iOS
+    scheme: {}
+    sources:
+      - path: Gyra
+      - path: Shared
+    info:
+      path: Gyra/Info.plist
+      properties:
+        CFBundleDisplayName: Gyra
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        CFBundleDevelopmentRegion: fr
+        CFBundleLocalizations: [fr, nl, en]
+        UILaunchScreen:
+          UIColorName: LaunchBackground
+          UIImageName: LaunchLogo
+          UIImageRespectsSafeAreaInsets: true
+        UISupportedInterfaceOrientations: [UIInterfaceOrientationPortrait, UIInterfaceOrientationLandscapeLeft, UIInterfaceOrientationLandscapeRight]
+        UIUserInterfaceStyle: Dark
+        ITSAppUsesNonExemptEncryption: false
+        NSSupportsLiveActivities: true
+        NSSupportsLiveActivitiesFrequentUpdates: true
+        UIBackgroundModes: [bluetooth-central, location, audio]
+        NSBluetoothAlwaysUsageDescription: Gyra se connecte à ta gyroroue pour afficher la télémétrie et diagnostiquer la liaison Bluetooth.
+        NSLocationWhenInUseUsageDescription: Gyra enregistre tes trajets, calibre la vitesse par GPS et détecte les zones piétonnes.
+        NSLocationAlwaysAndWhenInUseUsageDescription: Gyra continue d’enregistrer le trajet et de surveiller le bridage quand l’écran est verrouillé.
+        NSMotionUsageDescription: Gyra utilise les capteurs de mouvement pour détecter une chute.
+        NSMicrophoneUsageDescription: Gyra transmet ta voix aux membres du groupe pendant l’intercom.
+        NSLocalNetworkUsageDescription: Gyra relie les téléphones proches pour l’intercom de groupe.
+        NSBonjourServices: [_gyra-ic._tcp, _gyra-ic._udp]
+        # L’IPA téléchargée est visible dans Fichiers › Sur mon iPhone › Gyra.
+        UIFileSharingEnabled: true
+        LSSupportsOpeningDocumentsInPlace: true
+        LSApplicationQueriesSchemes: [sidestore, altstore]
+        # Fichiers GPX (Komoot, Strava, Garmin…) : Gyra apparaît dans « Partager » / « Ouvrir avec ».
+        CFBundleDocumentTypes:
+          - CFBundleTypeName: GPX
+            CFBundleTypeRole: Viewer
+            LSHandlerRank: Alternate
+            LSItemContentTypes: [com.topografix.gpx]
+        UTImportedTypeDeclarations:
+          - UTTypeIdentifier: com.topografix.gpx
+            UTTypeDescription: GPX
+            UTTypeConformsTo: [public.xml, public.data]
+            UTTypeTagSpecification:
+              public.filename-extension: [gpx, GPX]
+              public.mime-type: [application/gpx+xml, application/gpx]
+    entitlements:
+      path: Gyra/Gyra.entitlements
+      properties:
+        com.apple.security.application-groups: [group.be.gyrocare.gyra]
+    dependencies:
+      - target: GyraWidgets
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: be.gyrocare.gyra
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME: AccentColor
+  GyraWidgets:
+    type: app-extension
+    platform: iOS
+    sources:
+      - path: GyraWidgets
+      - path: Shared
+    info:
+      path: GyraWidgets/Info.plist
+      properties:
+        CFBundleDisplayName: Gyra
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        NSExtension:
+          NSExtensionPointIdentifier: com.apple.widgetkit-extension
+    entitlements:
+      path: GyraWidgets/GyraWidgets.entitlements
+      properties:
+        com.apple.security.application-groups: [group.be.gyrocare.gyra]
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: be.gyrocare.gyra.widgets
+        SKIP_INSTALL: YES

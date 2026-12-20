@@ -1,0 +1,492 @@
+import Charts
+import SwiftData
+import SwiftUI
+
+struct GarageView: View {
+    @Environment(AppState.self) private var app
+    @State private var renaming = false
+    @State private var renameText = ""
+
+    var body: some View {
+        let w = app.currentWheel
+        ScreenScroll {
+            LargeTitle(title: L("tab.garage"))
+            if !app.hasWheel {
+                VStack(alignment: .leading, spacing: 14) {
+                    HStack(spacing: 16) {
+                        WheelArt(accent: Theme.fg3).frame(width: 90, height: 115).opacity(0.6)
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text(L("ride.noWheelT")).font(.title(24))
+                            Text(L("g.noWheelB")).font(.subheadline).foregroundStyle(Theme.fg2)
+                        }
+                    }
+                    Button { app.showWheelPicker = true } label: { Label(L("ride.connect"), systemImage: "dot.radiowaves.left.and.right") }
+                        .buttonStyle(.gyraPrimary)
+                }
+                .padding(20).pane()
+            } else {
+            VStack(spacing: 14) {
+                HStack(spacing: 16) {
+                    WheelArt(accent: w.brand == .inmotion ? Theme.cyan : Theme.red).frame(width: 118, height: 150)
+                    VStack(alignment: .leading, spacing: 6) {
+                        CapLabel("\(w.brand.displayName) · \(w.brand.protocolName)")
+                        Button { renameText = w.model; renaming = true } label: {
+                            HStack(alignment: .firstTextBaseline, spacing: 6) {
+                                Text(w.model).font(.title(28)).multilineTextAlignment(.leading)
+                                Image(systemName: "pencil").font(.subheadline).foregroundStyle(Theme.fg3)
+                            }
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel(L("wn.title"))
+                        Text("\(nf(app.telemetry.totalDistance > 0 ? app.telemetry.totalDistance : w.odometerKm)) km · \(app.wheel.cells)S \(nf(Double(app.wheel.cells) * 4.2, 1)) V")
+                            .font(.caption).foregroundStyle(Theme.fg3)
+                        FlowLayout(spacing: 6) {
+                            Pill(text: app.isConnected ? L("g.connected") : L("g.parked"), tone: app.isConnected ? .ok : .neutral, icon: "dot.radiowaves.left.and.right")
+                            if app.isConnected { Pill(text: "\(nf(app.truePercent)) %") }
+                            if let p = app.personalLimit {
+                                Pill(text: "Alerte " + nf(p) + " km/h", tone: .cyan, icon: "bell")
+                            }
+
+                        }
+                    }
+                    Spacer(minLength: 0)
+                }
+                ScrollView(.horizontal) {
+                    HStack(spacing: 8) {
+                        ForEach(app.settings.knownWheels) { k in
+                            Button(k.model) { app.switchWheel(k.id) }
+                                .font(.system(size: 13, weight: .medium)).padding(.horizontal, 14).frame(height: 36)
+                                .foregroundStyle(k.id == w.id ? Color(hex: 0x07080C) : Theme.fg2)
+                                .background(k.id == w.id ? AnyShapeStyle(Theme.fg) : AnyShapeStyle(Theme.pane2), in: Capsule())
+                        }
+                    }
+                }
+                .scrollIndicators(.hidden)
+            }
+            .padding(20).pane()
+            }
+
+            HStack(spacing: 8) {
+                ControlButton(icon: "mappin.and.ellipse", title: L("g.where"), value: app.hasWheel ? w.lastSeen.formatted(.relative(presentation: .named)) : "—", active: false) {
+                    app.selectedTab = 1
+                }
+                NavigationLink { AntiTheftView() } label: {
+                    VStack(spacing: 6) {
+                        Image(systemName: "shield.lefthalf.filled").font(.system(size: 21))
+                        Text(L("g.theft")).font(.system(size: 12, weight: .medium))
+                        Text(app.stolen ? L("at.searching").uppercased() : "OK").font(.system(size: 9.5, design: .monospaced)).foregroundStyle(Theme.fg3)
+                    }
+                    .foregroundStyle(app.stolen ? Theme.red2 : Theme.fg2)
+                    .frame(maxWidth: .infinity, minHeight: 86).pane(22, tint: app.stolen ? Theme.red : nil, interactive: true)
+                }
+                .buttonStyle(.plain)
+                ControlButton(icon: "lock.fill", title: L("g.prox"), value: app.settings.proximityLock ? L("ctl.on") : L("ctl.off"), active: app.settings.proximityLock) {
+                    app.settings.proximityLock.toggle()
+                }
+            }
+
+            if app.hasWheel {
+                NavigationLink { WheelSetup(id: w.id).id(w.id) } label: {
+                    Label(L("ridePlus.setupPrefix") + w.displayName, systemImage: "slider.horizontal.3")
+                }.buttonStyle(.gyraPrimary)
+                NavigationLink { WheelPassport(wheel: w).id(w.id) } label: {
+                    Label("Carnet, factures et entretien", systemImage: "book.closed")
+                }.buttonStyle(.gyraSecondary)
+                if app.isConnected { PackComparison(t: app.telemetry) }
+            }
+            if !app.settings.knownWheels.isEmpty {
+                DisclosureGroup("Reconnexion Bluetooth") {
+                    ForEach(app.settings.knownWheels) { saved in
+                        LabeledContent(saved.displayName, value: app.wheel.reconnectStatus(for: saved.id))
+                    }
+                    Text("Une déconnexion manuelle met la recherche en pause. L’état affiché décrit la demande Bluetooth en cours.").font(.caption)
+                }.padding().pane()
+            }
+            SectionHeader(title: L("g.secBattery"))
+            if app.hasWheel {
+                NavigationLink { ChargeLog(id: w.id) } label: { Label(L("ridePlus.details"), systemImage: "bolt.batteryblock") }.buttonStyle(.gyraSecondary)
+            }
+            GroupedList {
+                NavRow(icon: "battery.75percent", tone: .ok, title: L("bat.health"), subtitle: L("bat.healthSub"), value: app.battery.internalResistance > 0 ? "\(nf(app.battery.internalResistance)) mΩ" : nil) { BatteryHealthView() }
+                NavRow(icon: "square.grid.3x3.fill", tone: app.telemetry.maximumCellGap == nil || app.wheel.stale ? .neutral : (app.telemetry.maximumCellGap ?? 0) > 40 ? .warn : .ok, title: L("cells.title"), subtitle: app.wheel.stale ? "Signal perdu" : app.telemetry.maximumCellGap.map { L("cells.sub", ["v": nf($0)]) } ?? "Aucune cellule reçue") { CellsView() }
+                NavRow(icon: "powerplug.fill", tone: .cyan, title: L("chg.assistant"), subtitle: L("chg.assistSub")) { ChargeView() }
+            }
+            SectionHeader(title: L("cal.sec"))
+            GpsCalibrationCard()
+            if app.hasWheel && app.wheel.state != .demo {
+                NavigationLink { ControlChecksView(device: w.id) } label: {
+                    Label(L("ridePlus.checks"), systemImage: "checklist")
+                }.buttonStyle(.gyraSecondary)
+            }
+            DiagCaptureCard()
+            SectionHeader(title: L("g.secLaw"))
+            GroupedList {
+                NavRow(icon: "checkmark.shield.fill", tone: .red, title: L("cert.title"), subtitle: L("cert.sub")) { CertificateView() }
+                Button { app.overlay = .police } label: {
+                    ListRow(icon: "eye.fill", tone: .red, title: L("pol.title"), subtitle: L("pol.sub")) {
+                        Image(systemName: "chevron.right").font(.system(size: 13, weight: .semibold)).foregroundStyle(Theme.fg3)
+                    }
+                }
+                .buttonStyle(.plain)
+                NavRow(icon: "gauge.with.dots.needle.33percent", title: L("br.title"), subtitle: L("br.sub")) { BridageView() }
+                NavRow(icon: "person.wave.2.fill", tone: .cyan, title: L("as.title"), subtitle: app.assist.isOn ? L("as.on") : L("as.sub")) { AssistView() }
+            }
+            SectionHeader(title: L("g.secSafety"))
+            GroupedList {
+                NavRow(icon: "exclamationmark.triangle.fill", tone: .red, title: L("saf.title"), subtitle: L("saf.sub")) { SafetyView() }
+            }
+            SectionHeader(title: L("g.secApp"))
+            GroupedList {
+                NavRow(icon: "slider.horizontal.3", title: L("set.title"), subtitle: L("set.sub")) { SettingsView() }
+                NavRow(icon: "square.grid.2x2.fill", tone: .cyan, title: L("wid.title"), subtitle: L("wid.sub")) { WidgetsInfoView() }
+                NavRow(icon: "sparkles", tone: .violet, title: L("siri.title"), subtitle: L("siri.sub")) { SiriView() }
+                Button { app.overlay = .onboarding } label: { ListRow(icon: "play.fill", title: L("onb.again")) }.buttonStyle(.plain)
+            }
+            Text("Gyra 3.0 · \(L("g.by"))").font(.caption).foregroundStyle(Theme.fg3).padding(.top, 4)
+        }
+        .toolbar(.hidden, for: .navigationBar)
+        .alert(L("wn.title"), isPresented: $renaming) {
+            TextField(L("wn.field"), text: $renameText)
+            Button(L("save")) { app.renameWheel(app.currentWheel.id, to: renameText) }
+            Button(L("cancel"), role: .cancel) {}
+        } message: { Text(L("wn.lead")) }
+    }
+}
+
+/// Silhouette de gyroroue (profil).
+struct WheelArt: View {
+    var accent: Color = Theme.red
+    var body: some View {
+        Canvas { ctx, size in
+            let s = size.width / 118
+            func r(_ x: Double, _ y: Double, _ w: Double, _ h: Double) -> CGRect { CGRect(x: x * s, y: y * s, width: w * s, height: h * s) }
+            ctx.fill(Path(ellipseIn: r(19, 140, 80, 8)), with: .color(.black.opacity(0.6)))
+            ctx.fill(Path(ellipseIn: r(13, 50, 92, 92)), with: .color(Color(hex: 0x0D0F14)))
+            ctx.stroke(Path(ellipseIn: r(13, 50, 92, 92)), with: .color(Color(hex: 0x252A34)), lineWidth: 2)
+            ctx.stroke(Path(ellipseIn: r(21, 58, 76, 76)), with: .color(Color(hex: 0x1A1E27)), style: .init(lineWidth: 10 * s, dash: [3 * s, 5 * s]))
+            let shell = Path(roundedRect: r(30, 8, 58, 122), cornerRadius: 26 * s)
+            ctx.fill(shell, with: .linearGradient(Gradient(colors: [Color(hex: 0x2C313D), Color(hex: 0x11141B)]), startPoint: .zero, endPoint: CGPoint(x: size.width, y: 0)))
+            ctx.stroke(shell, with: .color(Color(hex: 0x3A404D)), lineWidth: 1.5)
+            ctx.fill(Path(roundedRect: r(44, 20, 30, 5), cornerRadius: 2.5 * s), with: .color(accent))
+            ctx.fill(Path(roundedRect: r(50, 31, 18, 6), cornerRadius: 3 * s), with: .color(Theme.cyan.opacity(0.85)))
+            ctx.fill(Path(ellipseIn: r(49, 86, 20, 20)), with: .color(Color(hex: 0x0B0D12)))
+            ctx.fill(Path(roundedRect: r(6, 110, 28, 7), cornerRadius: 3 * s), with: .color(Color(hex: 0x2A2F3A)))
+            ctx.fill(Path(roundedRect: r(84, 110, 28, 7), cornerRadius: 3 * s), with: .color(Color(hex: 0x2A2F3A)))
+        }
+        .accessibilityHidden(true)
+    }
+}
+
+// MARK: - Santé de la batterie
+
+struct BatteryHealthView: View {
+    @Environment(AppState.self) private var app
+    private var points: [PackSnapshot] { app.currentWheel.batteryHistory ?? [] }
+    var body: some View {
+        ScreenScroll {
+            LargeTitle(title: L("bat.health"), subtitle: L("bat.lead"))
+            VStack(alignment: .leading, spacing: 10) {
+                HStack {
+                    VStack(alignment: .leading) {
+                        CapLabel(L("bat.ir"))
+                        HStack(alignment: .firstTextBaseline) { Text(points.last.map { nf($0.internalResistance) } ?? (app.battery.internalResistance > 0 ? nf(app.battery.internalResistance) : "—")).font(.num(34)); Text("mΩ").foregroundStyle(Theme.fg3) }
+                    }
+                    Spacer()
+                    Pill(text: "\(nf(app.battery.capacityWh / max(1, app.currentWheel.capacityWh) * 100)) % · estimation", tone: .neutral)
+                }
+                Chart(points) { p in
+                    AreaMark(x: .value("date", p.date), y: .value("mΩ", p.internalResistance)).foregroundStyle(Theme.warn.opacity(0.15))
+                    LineMark(x: .value("date", p.date), y: .value("mΩ", p.internalResistance)).foregroundStyle(Theme.warn).symbol(.circle)
+                }
+                .chartYScale(domain: .automatic(includesZero: false))
+                .frame(height: 140)
+            }
+            .padding(16).pane()
+            // Capacité au fil des mois : l’usure réelle du pack.
+            VStack(alignment: .leading, spacing: 10) {
+                CapLabel(L("bat.hist"))
+                if points.count < 2 {
+                    Text(L("bat.histEmpty")).font(.subheadline).foregroundStyle(Theme.fg3)
+                } else {
+                    let nominal = max(1, app.currentWheel.capacityWh)
+                    Chart(points) { p in
+                        LineMark(x: .value("date", p.date), y: .value("%", p.capacityWh / nominal * 100)).foregroundStyle(Theme.ok).symbol(.circle)
+                    }
+                    .chartYScale(domain: .automatic(includesZero: false))
+                    .frame(height: 140)
+                    if let f = points.first, let l = points.last {
+                        Text(L("bat.histLoss", ["v": nf((f.capacityWh - l.capacityWh) / nominal * 100, 1), "d": dateString(f.date, "MMM yyyy")]))
+                            .font(.caption).foregroundStyle(Theme.fg2)
+                    }
+                }
+            }
+            .padding(16).pane()
+            HStack {
+                KV(label: L("bat.cap"), value: nf(app.battery.capacityWh), unit: " Wh")
+                KV(label: L("bat.declared"), value: nf(app.currentWheel.capacityWh), unit: " Wh")
+                KV(label: "Wh/km", value: nf(app.battery.whPerKm, 1))
+            }
+            .padding(16).pane()
+            VoltageRow()
+            CapacityEditor()
+            infoCard(icon: "battery.100percent.bolt", tone: .cyan, title: L("bat.true"), body: L("bat.trueB"))
+            GroupedList {
+                ToggleRow(icon: "snowflake", title: L("bat.storage"), subtitle: L("bat.storageB"), isOn: Binding(get: { app.settings.storageReminder }, set: { app.settings.storageReminder = $0 }))
+                ToggleRow(icon: "thermometer.snowflake", title: L("bat.winter"), subtitle: L("bat.winterB"), isOn: Binding(get: { app.settings.winterMode }, set: { app.settings.winterMode = $0 }))
+                ListRow(icon: "exclamationmark.triangle", title: L("bat.lowV"), subtitle: L("bat.lowVB"))
+            }
+        }
+    }
+}
+
+// MARK: - Cellules
+
+struct CellsView: View {
+    @Environment(AppState.self) private var app
+
+    /// Hauteur de la barre d’une cellule (46 pt max), la plus basse en bas de l’échelle.
+    static func barHeight(_ v: Double, _ mn: Double, _ mx: Double) -> CGFloat {
+        let range: Double = max(0.02, mx - mn + 0.01)
+        let rel: Double = 0.2 + (v - mn + 0.01) / range * 0.8
+        return CGFloat(46 * max(0.15, min(1, rel)))
+    }
+    var body: some View {
+        let cells = app.telemetry.cellVoltages
+        ScreenScroll {
+            LargeTitle(title: L("cells.title"), subtitle: L("cells.lead"))
+            if app.wheel.stale {
+                Text("Télémétrie périmée").foregroundStyle(Theme.warn)
+            } else if !app.telemetry.bms.isEmpty {
+                ForEach(app.telemetry.bms.keys.sorted(), id: \.self) { id in
+                    let values = app.telemetry.bms[id] ?? []
+                    if let low = values.min(), let high = values.max() {
+                        VStack(alignment: .leading, spacing: 8) {
+                            Text("Pack \(id == 0 ? "A" : "B") • \(values.count)S • Σ \(nf(values.reduce(0, +), 2)) V").font(.headline)
+                            Text("\(nf(low, 3)) – \(nf(high, 3)) V • Δ \(nf((high - low) * 1000)) mV")
+                            LazyVGrid(columns: [GridItem(.adaptive(minimum: 88))]) {
+                                ForEach(values.indices, id: \.self) { i in
+                                    Text("\(i + 1) · \(nf(values[i], 3)) V").font(.caption.monospacedDigit())
+                                        .foregroundStyle(values[i] == low ? Theme.warn : Theme.fg2)
+                                }
+                            }
+                        }.padding(16).pane()
+                    }
+                }
+            } else if cells.isEmpty {
+                infoCard(icon: "info.circle", tone: .neutral, title: L("cells.none"), body: L("cells.noneB"))
+            } else {
+                let mn = cells.min() ?? 0, mx = cells.max() ?? 0
+                VStack(alignment: .leading, spacing: 14) {
+                    HStack {
+                        KV(label: L("cells.min"), value: nf(mn, 3), unit: " V")
+                        KV(label: L("cells.max"), value: nf(mx, 3), unit: " V")
+                        KV(label: L("cells.gap"), value: nf((mx - mn) * 1000), unit: " mV")
+                    }
+                    let packs = max(1, app.telemetry.cellPacks)
+                    let per = max(1, cells.count / packs)
+                    if packs > 1 {
+                        Text(L("cells.packs", ["p": packs, "n": per])).font(.caption).foregroundStyle(Theme.fg3)
+                    }
+                    LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 4), count: per % 15 == 0 ? 15 : 12), spacing: 4) {
+                        ForEach(Array(cells.enumerated()), id: \.offset) { i, v in
+                            ZStack(alignment: .bottom) {
+                                RoundedRectangle(cornerRadius: 6).fill(.white.opacity(0.05))
+                                RoundedRectangle(cornerRadius: 4).fill(v == mn ? Theme.warn : Theme.ok).opacity(0.8)
+                                    .frame(height: Self.barHeight(v, mn, mx))
+                                Text("\(i % per + 1)").font(.system(size: 8, design: .monospaced)).foregroundStyle(.black.opacity(0.75)).padding(.bottom, 2)
+                            }
+                            .frame(height: 46)
+                            .accessibilityLabel("\(L("cells.cell")) \(i + 1) : \(nf(v, 3)) V")
+                        }
+                    }
+                    if let low = cells.firstIndex(of: mn) {
+                        let letters: [String] = ["A", "B", "C", "D"]
+                        let name: String = packs > 1 ? letters[min(3, low / per)] + String(low % per + 1) : String(low + 1)
+                        Text(L("cells.lowCell", ["n": name])).font(.caption).foregroundStyle(Theme.fg3)
+                    }
+                }
+                .padding(16).pane()
+                if (mx - mn) * 1000 > 40 {
+                    VStack(spacing: 12) {
+                        infoCard(icon: "arrow.triangle.2.circlepath", tone: .warn, title: L("cells.bal"), body: L("cells.balB"))
+                        Button(L("cells.balBtn")) {
+                            let tonight = Calendar.current.date(bySettingHour: 21, minute: 0, second: 0, of: .now) ?? .now
+                            Notifier.schedule(L("cells.bal"), L("cells.balB"), at: tonight, id: "balance")
+                            app.toast(.ok, "bell", L("cells.balDone"))
+                        }
+                        .buttonStyle(.gyraSecondary)
+                    }
+                }
+            }
+        }
+    }
+}
+
+// MARK: - Assistant de charge
+
+struct ChargeView: View {
+    @Environment(AppState.self) private var app
+    var body: some View {
+        ScreenScroll {
+            LargeTitle(title: L("chg.assistant"), subtitle: L("chg.lead"))
+            if app.telemetry.isCharging { ChargeCard() } else {
+                infoCard(icon: "powerplug", tone: .neutral, title: L("chg.notNow"), body: L("chg.notNowB"))
+            }
+            VStack(alignment: .leading, spacing: 8) {
+                HStack { Text(L("chg.targetT")).font(.headline); Spacer(); Text("\(nf(app.settings.chargeTarget)) %").font(.num(22)) }
+                Slider(value: Binding(get: { app.settings.chargeTarget }, set: { app.settings.chargeTarget = $0 }), in: 60...100, step: 5).tint(Theme.cyan)
+                Text(L("chg.targetB")).font(.subheadline).foregroundStyle(Theme.fg2)
+            }
+            .padding(16).pane()
+            GroupedList {
+                ToggleRow(icon: "moon.fill", tone: .violet, title: L("chg.offpeak"), subtitle: L("chg.offpeakB"), isOn: Binding(get: { app.settings.offPeakReminder }, set: { app.settings.offPeakReminder = $0 }))
+                ListRow(icon: "eurosign", title: L("chg.price"), value: "\(nf(app.settings.electricityPrice, 2)) €/kWh")
+                Button { app.selectedTab = 1 } label: { ListRow(icon: "powerplug.fill", tone: .ok, title: L("chg.club"), subtitle: L("chg.clubB")) }.buttonStyle(.plain)
+            }
+        }
+    }
+}
+
+// MARK: - Usure anormale
+
+struct WearView: View {
+    @Environment(AppState.self) private var app
+    private var points: [PackSnapshot] { app.currentWheel.batteryHistory ?? [] }
+    var body: some View {
+        let ref = points.first?.whPerKmAt20 ?? 0
+        let now = points.last?.whPerKmAt20 ?? ref
+        let drift = ref > 0 ? (now - ref) / ref * 100 : 0
+        ScreenScroll {
+            if points.count < 2 {
+                Text("Deux relevés hebdomadaires de cette roue sont nécessaires pour comparer la consommation.").padding()
+            } else {
+            LargeTitle(title: L("wear.title"), subtitle: L("wear.lead"))
+            VStack(alignment: .leading, spacing: 10) {
+                HStack { Text(L("wear.cons")).font(.headline); Spacer(); Pill(text: drift > 12 ? L("wear.abnormal") : L("wear.normal"), tone: drift > 12 ? .crit : .ok) }
+                Chart {
+                    ForEach(points) { p in LineMark(x: .value("d", p.date), y: .value("Wh/km", p.whPerKmAt20)).foregroundStyle(Theme.cyan).symbol(.circle) }
+                    RuleMark(y: .value("ref", ref)).foregroundStyle(Theme.fg3).lineStyle(.init(dash: [4, 4]))
+                        .annotation(position: .top, alignment: .leading) { Text(L("wear.ref")).font(.caption2).foregroundStyle(Theme.fg3) }
+                }
+                .chartYScale(domain: .automatic(includesZero: false))
+                .frame(height: 140)
+            }
+            .padding(16).pane()
+            Text(L("wear.body")).font(.subheadline).foregroundStyle(Theme.fg2).padding(16).pane()
+            GroupedList {
+                ListRow(icon: "circle.dashed", title: L("wear.tyre"), value: drift > 12 ? L("wear.check") : "Non mesuré")
+                ListRow(icon: "gearshape.2", title: L("wear.bear"), value: "Non mesuré")
+                ListRow(icon: "bolt.fill", title: L("wear.motor"), value: "Non mesuré")
+                NavRow(icon: "scalemass.fill", tone: .cyan, title: L("wt.title"), subtitle: L("wt.sub", ["v": nf(app.settings.carriedWeightKg)])) { SettingsView() }
+            }
+            }
+        }
+    }
+}
+
+// MARK: - Entretien
+
+struct MaintenanceView: View {
+    @Environment(AppState.self) private var app
+    @Environment(\.modelContext) private var ctx
+    @Query(sort: \MaintenanceRecord.dueKm) private var items: [MaintenanceRecord]
+    var body: some View {
+        let odo = app.telemetry.totalDistance > 0 ? app.telemetry.totalDistance : app.currentWheel.odometerKm
+        let next = items.first { $0.doneDate == nil }
+        ScreenScroll {
+            LargeTitle(title: L("maint.title"), subtitle: odo > 0 ? L("maint.lead", ["v": nf(odo)]) : L("maint.sub"))
+            if items.isEmpty {
+                infoCard(icon: "wrench.and.screwdriver.fill", tone: .neutral, title: L("maint.emptyT"), body: L("maint.emptyB"))
+            } else {
+            VStack(spacing: 0) {
+                ForEach(items) { m in
+                    HStack(alignment: .top, spacing: 12) {
+                        Circle()
+                            .strokeBorder(m.doneDate != nil ? Theme.ok : m.id == next?.id ? Theme.warn : Theme.fg3, lineWidth: 2)
+                            .background(Circle().fill(m.doneDate != nil ? Theme.ok : .clear))
+                            .frame(width: 12, height: 12).padding(.top, 4)
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(L("mt.\(m.key)")).font(.subheadline.weight(.semibold))
+                            Text(m.doneDate != nil ? L("maint.done") : m.dueKm <= odo ? L("maint.now") : L("maint.planned")).font(.caption).foregroundStyle(Theme.fg3)
+                        }
+                        Spacer()
+                        Text("\(nf(m.dueKm)) km").font(.num(13)).foregroundStyle(Theme.fg3)
+                        if m.doneDate == nil {
+                            Button { m.doneDate = .now; try? ctx.save() } label: { Image(systemName: "checkmark.circle") }.accessibilityLabel(L("maint.markDone"))
+                        }
+                    }
+                    .padding(.vertical, 10)
+                }
+            }
+            .padding(16).pane()
+            }
+            infoCard(icon: "checkmark.seal.fill", tone: .ok, title: L("bi.title"), body: L("bi.body"))
+            Link(destination: URL(string: "https://wa.me/?text=\(L("maint.waText").addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? "")")!) {
+                Label(L("maint.book"), systemImage: "calendar")
+            }
+            .buttonStyle(.gyraPrimary)
+        }
+        .task(id: odo) {
+            // Plan d’entretien créé au premier kilométrage réel lu sur la roue.
+            guard items.isEmpty, odo > 0, app.hasWheel, app.wheel.state != .demo else { return }
+            for (key, every) in [("tyre", 500.0), ("axle", 1000), ("bal", 1500), ("tyre2", 3000), ("bear", 5000)] {
+                ctx.insert(MaintenanceRecord(key: key, dueKm: (odo / every).rounded(.up) * every))
+            }
+            try? ctx.save()
+        }
+    }
+}
+
+// MARK: - Journal d’erreurs
+
+struct ErrorLogView: View {
+    @Environment(AppState.self) private var app
+    var body: some View {
+        ScreenScroll {
+            LargeTitle(title: L("err.title"), subtitle: L("err.lead"))
+            if let code = app.telemetry.errorCode {
+                GroupedList { ListRow(icon: "cpu", tone: .warn, title: code, subtitle: clockString(app.telemetry.timestamp)) }
+            } else {
+                infoCard(icon: "checkmark.circle", tone: .ok, title: L("err.none"), body: L("err.note"))
+            }
+        }
+    }
+}
+
+/// Capacité de la batterie saisie à la main, en Wh ou en Ah (convertie avec la tension nominale du pack).
+struct CapacityEditor: View {
+    @Environment(AppState.self) private var app
+    @State private var value = ""
+    @State private var inAh = false
+    @FocusState private var focused: Bool
+
+    private var nominalV: Double { Double(app.wheel.cells) * 3.6 }
+    private var wh: Double? {
+        guard let v = Double(value.replacingOccurrences(of: ",", with: ".")), v > 0 else { return nil }
+        return inAh ? v * nominalV : v
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text(L("bat.capT")).font(.headline)
+            Text(L("bat.capB")).font(.subheadline).foregroundStyle(Theme.fg2)
+            HStack(spacing: 10) {
+                TextField(inAh ? "18" : "2700", text: $value)
+                    .keyboardType(.decimalPad).focused($focused)
+                    .font(.num(20))
+                    .padding(.horizontal, 14).frame(height: 46).background(Theme.pane2, in: RoundedRectangle(cornerRadius: 14))
+                Picker("", selection: $inAh) { Text("Wh").tag(false); Text("Ah").tag(true) }
+                    .pickerStyle(.segmented).frame(width: 110)
+            }
+            if inAh, let wh {
+                Text(L("bat.capConv", ["v": nf(nominalV, 1), "w": nf(wh)])).font(.caption).foregroundStyle(Theme.fg3)
+            }
+            Button(L("save")) {
+                if let wh { app.setCapacity(wh); value = ""; focused = false }
+            }
+            .buttonStyle(.gyraSecondary)
+            .disabled(wh.map { $0 < 100 || $0 > 20_000 } ?? true)
+        }
+        .padding(16).pane()
+    }
+}

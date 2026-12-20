@@ -1,0 +1,1132 @@
+import Foundation
+
+// Décodeurs des 4 familles de roues, d’après les adaptateurs open source de WheelLog.
+//
+// ⚠️ VALIDER SUR ROUE : les positions d’octets ci-dessous suivent WheelLog, mais certaines varient
+// selon le firmware. Chaque endroit incertain est marqué « VALIDER ». L’écran Atelier › Diagnostic BLE
+// affiche les trames brutes pour vérifier rapidement.
+
+protocol WheelProtocol: AnyObject {
+    var stats: DecoderStats { get }
+    var brand: WheelBrand { get }
+    /// La roue renvoie-t-elle sa limite de vitesse ? (InMotion P6 : non, on la réaffirme toutes les 15 s.)
+    var reportsLimit: Bool { get }
+    /// Ajoute des octets reçus ; retourne true si au moins une trame complète a mis `t` à jour.
+    func feed(_ data: Data, into t: inout Telemetry, cells: Int) -> Bool
+    /// Trames à écrire pour une commande (écrites une par une, à 100 ms d’intervalle).
+    func encode(_ cmd: WheelCommand) -> [Data]
+    /// Trames à envoyer régulièrement (certaines roues ne parlent que si on les interroge).
+    func pollFrames() -> [Data]
+}
+
+extension WheelProtocol {
+    func pollFrames() -> [Data] { [] }
+}
+
+// MARK: - Lecture d’octets
+
+struct Bytes {
+    let b: [UInt8]
+    init(_ b: [UInt8]) { self.b = b }
+    subscript(i: Int) -> UInt8 { b[i] }
+    var count: Int { b.count }
+    func u16be(_ i: Int) -> Int { Int(b[i]) << 8 | Int(b[i + 1]) }
+    func s16be(_ i: Int) -> Int { Int(Int16(bitPattern: UInt16(u16be(i)))) }
+    func u16le(_ i: Int) -> Int { Int(b[i + 1]) << 8 | Int(b[i]) }
+    func s16le(_ i: Int) -> Int { Int(Int16(bitPattern: UInt16(u16le(i)))) }
+    func u32be(_ i: Int) -> Int { Int(b[i]) << 24 | Int(b[i + 1]) << 16 | Int(b[i + 2]) << 8 | Int(b[i + 3]) }
+    /// Entier 32 bits aux mots de 16 bits inversés (Veteran : distance).
+    func u32wordSwappedBE(_ i: Int) -> Int { Int(b[i + 2]) << 24 | Int(b[i + 3]) << 16 | Int(b[i]) << 8 | Int(b[i + 1]) }
+    /// Entier 32 bits « Kingsong » : mots inversés, octets petit-boutiste.
+    func u32ks(_ i: Int) -> Int { Int(b[i + 1]) << 24 | Int(b[i]) << 16 | Int(b[i + 3]) << 8 | Int(b[i + 2]) }
+}
+
+private func ascii(_ s: String) -> Data { Data(s.utf8) }
+
+private extension Array where Element == UInt8 {
+    func firstIndex(of pattern: [UInt8]) -> Int? {
+        guard count >= pattern.count else { return nil }
+        for i in 0...(count - pattern.count) where Array(self[i..<(i + pattern.count)]) == pattern { return i }
+        return nil
+    }
+}
+
+// MARK: - Leaperkim / Veteran (Lynx, Sherman, Patton, Abrams, Oryx, Nosfet)
+
+enum VeteranChange: Equatable {
+    case beeper(Int)
+    case lamp(Bool)
+    case brightness(Int)
+    case display(Int)
+}
+
+struct VeteranSettings: Equatable {
+    let firmware: Int
+    let received: Date
+    let light: Bool?
+    let brightness: Int?
+    let display: Int?
+    let beeper: Int?
+    let highSpeedMode: Bool?
+    let transport: Bool?
+    let pwmThreshold: Int?
+    let sensitivity: Int?
+    let assist: Int?
+    let dip: Int?
+
+    init?(_ f: Bytes, firmware: Int, brand: WheelBrand) {
+        let series = firmware / 1000
+        guard f.count >= 73, f[46] == 8,
+              (brand == .nosfet && (501...504).contains(series)) ||
+              (brand == .leaperkim && (3...10).contains(series)) else { return nil }
+        func percent(_ index: Int) -> Int? { f[index] <= 100 ? Int(f[index]) : nil }
+        self.firmware = firmware
+        received = .now
+        light = f[47] <= 1 ? f[47] == 1 : nil
+        brightness = percent(55)
+        display = f[58] <= 1 ? Int(f[58]) : nil
+        highSpeedMode = f[61] <= 1 ? f[61] == 1 : nil
+        transport = f[57] <= 1 ? f[57] == 1 : nil
+        beeper = percent(63)
+        pwmThreshold = (30...100).contains(f[53]) ? Int(f[53]) : nil
+        sensitivity = percent(50)
+        assist = percent(66)
+        dip = percent(68)
+    }
+
+    func matches(_ change: VeteranChange) -> Bool {
+        switch change {
+        case .beeper(let value): return beeper == value
+        case .lamp(let value): return light == value
+        case .brightness(let value): return brightness == value
+        case .display(let value): return display == value
+        }
+    }
+
+    func packet(_ change: VeteranChange) -> Data? {
+        guard (0...15).contains(Date().timeIntervalSince(received)), !matches(change) else { return nil }
+        var channel: UInt8 = 0x64
+        var payload: [UInt8]
+        switch change {
+        case .beeper(let level):
+            guard let beeper, (1...100).contains(level), abs(level - beeper) <= 5 else { return nil }
+            payload = [1, 2] + [UInt8](repeating: 0x80, count: 16) + [UInt8(level)]
+        case .lamp(let on):
+            guard light != nil else { return nil }
+            let series = firmware / 1000
+            let revision = firmware % 100
+            let modern = (8...10).contains(series) || (series == 7 && revision > 1) ||
+                         (series == 6 && revision > 6)
+            channel = modern ? 0x64 : 0x6B
+            payload = [1, modern ? 0 : 0x80, 0x80, on ? 1 : 0]
+        case .brightness(let value):
+            guard brightness != nil, (1...100).contains(value) else { return nil }
+            payload = [1, 2] + [UInt8](repeating: 0x80, count: 8) + [UInt8(value)]
+        case .display(let mode):
+            guard display != nil, (0...1).contains(mode) else { return nil }
+            payload = [1, 2] + [UInt8](repeating: 0x80, count: 11) + [UInt8(mode)]
+        }
+        var bytes: [UInt8] = [0x4C, channel, 0x41, 0x70, UInt8(payload.count + 9)]
+        bytes += payload
+        let crc = VeteranProtocol.crc32(bytes[...])
+        for shift in [24,16,8,0] { bytes.append(UInt8(truncatingIfNeeded: crc >> shift)) }
+        return Data(bytes)
+    }
+}
+
+final class VeteranProtocol: WheelProtocol {
+    private(set) var stats = DecoderStats()
+    /// Leaperkim ou Nosfet (même protocole, marque affichée selon le nom Bluetooth).
+    let brand: WheelBrand
+    init(brand: WheelBrand = .leaperkim) { self.brand = brand }
+    let reportsLimit = true
+    private var buf: [UInt8] = []
+    static func identity(_ raw: Int) -> (model: String, cells: Int?)? {
+        switch raw / 1000 {
+        case 1: return (raw % 1000 / 100 == 1 ? "Sherman Max" : "Sherman", nil)
+        case 2: return ("Abrams", nil)
+        case 3: return ("Sherman S", nil)
+        case 4: return ("Patton", nil)
+        case 5: return ("Lynx", 36)
+        case 6: return ("Sherman L", 36)
+        case 7: return ("Patton S", 30)
+        case 8: return ("Oryx", 42)
+        case 9: return ("Lynx S", 36)
+        case 10: return ("Sherman P", 42)
+        case 501: return ("Apex", 36)
+        case 502: return ("Aero", 30)
+        case 503: return ("Aeon", 36)
+        case 504: return ("Xeno", 30)
+        default: return nil
+        }
+    }
+
+    // CRC-32/ISO-HDLC over header and payload, stored big-endian.
+    static func crc32(_ bytes: ArraySlice<UInt8>) -> UInt32 {
+        var crc = UInt32.max
+        for byte in bytes {
+            crc ^= UInt32(byte)
+            for _ in 0..<8 {
+                crc = (crc >> 1) ^ (crc & 1 == 1 ? 0xEDB88320 : 0)
+            }
+        }
+        return ~crc
+    }
+
+    private let header: [UInt8] = [0xDC, 0x5A, 0x5C]
+    /// Tensions des cellules par BMS (pack A, pack B), reçues par pages de 15.
+    private var packCells: [[Double]] = [[], []]
+
+    func feed(_ data: Data, into t: inout Telemetry, cells: Int) -> Bool {
+        buf += data
+        var updated = false
+        while true {
+            guard let h = buf.firstIndex(of: header) else { buf = Array(buf.suffix(2)); break }
+            if h > 0 { buf.removeFirst(h) }
+            guard buf.count >= 4 else { break }
+            let total = 4 + Int(buf[3])
+            guard total >= 36 else { stats.rejected += 1; buf.removeFirst(3); continue }
+            guard buf.count >= total else { break }
+            let f = Bytes(Array(buf[0..<total]))
+            if total >= 51, Self.crc32(f.b.dropLast(4)) != UInt32(f.u32be(total - 4)) {
+                stats.checksumFailure()
+                buf.removeFirst(3)
+                continue
+            }
+            buf.removeFirst(total)
+            t.voltage = Double(f.u16be(4)) / 100
+            t.speed = abs(Double(f.s16be(6)) / 10)
+            t.tripReceived = true
+            t.tripDistance = Double(f.u32wordSwappedBE(8)) / 1000
+            t.totalDistance = Double(f.u32wordSwappedBE(12)) / 1000
+            let raw = Int(f[30]) << 16 | f.u16be(28)
+            if let previous = t.firmwareCode, previous != raw {
+                packCells = [[], []]
+                t.bms.removeAll()
+                t.cellDates.removeAll()
+                t.cellVoltages = []
+                t.cellPacks = 0
+            }
+            if t.firmwareCode != raw || total < 51 || t.voltage <= 0 {
+                t.lateralCutoff = nil
+                t.pedalTiltDegrees = nil
+                t.lateralReceived = nil
+                t.tiltReceived = nil
+                t.veteranSettings = nil
+                t.lightOn = nil
+            }
+            if total >= 54, t.voltage > 0, Self.identity(raw) != nil {
+                if f[46] == 2 {
+                    t.lateralCutoff = (35...75).contains(f[47]) ? Int(f[47]) : nil
+                    t.lateralReceived = .now
+                } else if (f[46] == 0 || f[46] == 4), total >= 73 {
+                    let hundredths = f.s16be(67)
+                    t.pedalTiltDegrees = (-800...800).contains(hundredths) ? Double(hundredths) / 100 : nil
+                    t.tiltReceived = .now
+                }
+            }
+            if total >= 51, t.voltage > 0, f[46] == 8 {
+                t.veteranSettings = VeteranSettings(f, firmware: raw, brand: brand)
+                t.lightOn = t.veteranSettings?.light
+            }
+            t.controllerModel = Self.identity(raw)?.model
+            t.firmwareVersion = t.controllerModel == nil ? nil : "\(raw / 1000).\(raw / 100 % 10).\(raw % 100)"
+            let alarm = f.u16be(24)
+            t.controllerSpeedAlarm = t.controllerModel != nil && (1...1999).contains(alarm) ? Double(alarm) / 10 : nil
+            switch t.controllerModel == nil ? 0 : f[31] {
+            case 1: t.pedals = .soft
+            case 2: t.pedals = .medium
+            case 3: t.pedals = .hard
+            default: t.pedals = nil
+            }
+            t.firmwareCode = raw
+            t.phaseCurrent = Double(f.s16be(16)) / (raw / 1000 >= 3 ? -10 : 10)
+            t.temperature = Double(f.s16be(18)) / 100
+            let tiltback = f.u16be(26)
+            t.reportedLimit = (1...1999).contains(tiltback) ? Double(tiltback) / 10 : nil
+            // Byte 30 belongs to the identity, not to the pedal setting.
+            t.pwmReceived = f.u16be(34) > 0
+            t.pwm = min(100, Double(f.u16be(34)) / 100)
+            // Le courant batterie n’est pas envoyé : estimation à partir du courant moteur.
+            t.currentEstimated = true
+            t.current = t.phaseCurrent * t.pwm / 100
+            readCells(f, total: total, into: &t)
+            t.sampleReceived = true
+            t.timestamp = .now
+            stats.decoded += 1; updated = true
+        }
+        return updated
+    }
+
+    /// Trames longues (BMS intelligent, vérifié sur Nosfet NF8550) : l’octet 46 donne la page.
+    /// Pages 1/2 et 5/6 à partir de 53, pages 3/7 à partir de 59.
+    /// Priorité au modèle. Le repli à l’octet 52 reste à confirmer selon le firmware.
+    private func readCells(_ f: Bytes, total: Int, into t: inout Telemetry) {
+        guard total >= 74 else { return }
+        let page = Int(f[46])
+        guard [1, 2, 3, 5, 6, 7].contains(page) else { return }
+        let pack = page / 4
+        let part = page % 4
+        if part == 1 {
+            let n = Self.identity(t.firmwareCode ?? 0)?.cells ?? Int(f[52])
+            packCells[pack] = (8...42).contains(n) ? Array(repeating: 0, count: n) : []
+        }
+        let base = (part - 1) * 15
+        let offset = part == 3 ? 59 : 53
+        let length = min(15, max(0, packCells[pack].count - base))
+        guard offset + 2 * length <= total - 4 else {
+            stats.rejected += 1
+            t.bms.removeValue(forKey: pack)
+            packCells[pack] = []
+            t.cellVoltages = t.bms.keys.sorted().flatMap { t.bms[$0] ?? [] }
+            t.cellPacks = t.bms.count
+            return
+        }
+        for k in 0..<length {
+            let mv = f.u16be(offset + 2 * k)
+            packCells[pack][base + k] = (2001...4499).contains(mv) ? Double(mv) / 1000 : 0
+        }
+        let values = packCells[pack]
+        t.bms[pack] = values.isEmpty || values.contains(0) ? nil : values
+        t.cellDates[pack] = t.bms[pack] == nil ? nil : Date()
+        let full = t.bms.keys.sorted().compactMap { t.bms[$0] }
+        t.cellVoltages = full.flatMap { $0 }
+        t.cellPacks = full.count
+    }
+
+    func encode(_ cmd: WheelCommand) -> [Data] {
+        switch cmd {
+        case .horn: return [ascii("b")]
+        case .light: return [] // Explicit page 8 commands only.
+        case .pedals(let m): return [ascii(["hard": "SETh", "medium": "SETm", "soft": "SETs"][m.rawValue]!)]
+        case .setSpeedLimit(let kmh):
+            // VALIDER : reprendre ici la trame exacte de bridage utilisée par LynxDash pour Leaperkim.
+            // Ce gabarit (commande texte + valeur ×10) est un point de départ à confirmer sur la Lynx S.
+            return [ascii(String(format: "SETSPEED%03d", kmh * 10))]
+        case .requestSettings, .keepAlive, .lock: return []
+        }
+    }
+}
+
+// MARK: - Begode / Gotway / Extreme Bull
+
+final class GotwayProtocol: WheelProtocol {
+    private(set) var stats = DecoderStats()
+    private var pages: [[Double]] = [[], []]
+    private var lastElectrical: Date?
+    let brand = WheelBrand.gotway
+    let reportsLimit = true
+    private var buf: [UInt8] = []
+
+    func feed(_ data: Data, into t: inout Telemetry, cells: Int) -> Bool {
+        buf += data
+        var updated = false
+        while buf.count >= 24 {
+            guard let h = buf.firstIndex(of: [0x55, 0xAA]) else { buf = Array(buf.suffix(1)); break }
+            if h > 0 { buf.removeFirst(h); continue }
+            let f = Bytes(Array(buf[0..<24]))
+            guard f[20] == 0x5A, f[21] == 0x5A, f[22] == 0x5A, f[23] == 0x5A else { stats.rejected += 1; buf.removeFirst(2); continue }
+            buf.removeFirst(24)
+            // Les Begode envoient la tension d’un pack 16S (67,2 V) : on la remet à l’échelle du vrai pack.
+            let scale = Double(max(16, cells)) / 16
+            switch f[18] {
+            case 0x00:
+                let rawVoltage = Double(f.u16be(2)) / 100
+                let temp = Double(f.s16be(12)) / 340 + 36.53
+                guard (40...72).contains(rawVoltage), abs(Double(f.s16be(4)) * 0.036) <= 200,
+                      abs(f.s16be(10)) <= 30000, (-20...90).contains(temp) else {
+                    stats.rejected += 1
+                    continue
+                }
+                t.voltage = rawVoltage * scale
+                t.speed = abs(Double(f.s16be(4)) * 3.6 / 100)
+                t.tripReceived = true
+                t.tripDistance = Double(f.u16be(8)) / 1000
+                t.phaseCurrent = Double(f.s16be(10)) / 100
+                t.temperature = temp     // capteur MPU6050 ; VALIDER pour MPU6500
+                // Offset 14 is a bit field on some firmware. Only use type 7 here.
+                if let lastElectrical, Date().timeIntervalSince(lastElectrical) > 3 {
+                    t.pwmReceived = false
+                    t.currentReceived = false
+                }
+                t.sampleReceived = true
+                t.timestamp = .now
+                stats.decoded += 1; updated = true
+            case 2, 3:
+                let pack = Int(f[18]) - 2
+                let base = Int(f[19]) * 8
+                guard (8...60).contains(cells), base < cells else { stats.rejected += 1; continue }
+                if base == 0 { pages[pack] = Array(repeating: 0, count: cells) }
+                guard pages[pack].count == cells else { continue }
+                for k in 0..<min(8, cells - base) {
+                    let mv = f.u16be(2 + 2 * k)
+                    pages[pack][base + k] = (2001...4499).contains(mv) ? Double(mv) / 1000 : 0
+                }
+                t.bms[pack] = pages[pack].contains(0) ? nil : pages[pack]
+                t.cellDates[pack] = t.bms[pack] == nil ? nil : Date()
+                t.cellVoltages = t.bms.keys.sorted().flatMap { t.bms[$0] ?? [] }
+                t.cellPacks = t.bms.count
+                stats.decoded += 1
+                updated = true
+            case 7:
+                t.current = Double(f.s16be(2)) / 100
+                t.currentReceived = true
+                let duty = abs(f.s16be(8))
+                t.pwmReceived = duty <= 100 && (duty > 0 || t.pwmReceived)
+                if t.pwmReceived { t.pwm = Double(duty) }
+                lastElectrical = .now
+                stats.decoded += 1
+                updated = true
+            case 0x04:
+                t.totalDistance = Double(f.u32be(2)) / 1000
+                let settings = f.u16be(6)
+                t.pedals = [PedalMode.hard, .medium, .soft][safe: (settings >> 13) & 0x3]
+                // Limit interpretation needs the firmware identifier.
+                stats.decoded += 1; updated = true
+            default: break
+            }
+        }
+        return updated
+    }
+
+    func encode(_ cmd: WheelCommand) -> [Data] {
+        switch cmd {
+        case .horn: return [ascii("b")]
+        case .light(let on): return [ascii(on ? "Q" : "E")]
+        case .pedals(let m): return [ascii(["hard": "h", "medium": "f", "soft": "s"][m.rawValue]!)]
+        case .setSpeedLimit(let kmh):
+            let k = max(1, min(99, kmh))
+            return [ascii("W"), ascii("Y"), Data([UInt8(48 + k / 10)]), Data([UInt8(48 + k % 10)]), ascii("b")]
+        case .requestSettings, .keepAlive, .lock: return []
+        }
+    }
+}
+
+// MARK: - Kingsong
+
+final class KingsongProtocol: WheelProtocol {
+    private(set) var stats = DecoderStats()
+    let brand = WheelBrand.kingsong
+    let reportsLimit = true
+    private var buf: [UInt8] = []
+    private var packPages: [[Double]] = [[], []]
+    private var validSamples = 0
+    private var askedName = false
+    private var requestedDetails = false
+    private(set) var identified = false
+    private var nextReads: [UInt8] = []
+    private var pendingReplies: [UInt8: Date] = [:]
+    private static let supported = Set(["KS-14S", "KS-14M", "KS-14D", "KS-18L", "KS-18XL",
+                                        "KS-16X", "KS-S16", "KS-S18", "KS-S19", "KS-S22",
+                                        "KS-F18", "KS-F22", "KS-F22P"])
+
+    func refreshDetails() {
+        guard identified, validSamples >= 2 else { return }
+        nextReads = [0x98, KSDecoration.magic.query, KSDecoration.spectra.query, 0x5B,
+                     KSDecoration.magic.modeQuery, KSDecoration.spectra.modeQuery, 0x54]
+        requestedDetails = true
+    }
+
+    func pollFrames() -> [Data] {
+        guard validSamples >= 2 else { return [] }
+        if !askedName {
+            askedName = true
+            if !identified { return [frame(0x9B)] }
+        }
+        guard identified else { return [] }
+        if !requestedDetails { refreshDetails() }
+        guard !nextReads.isEmpty else { return [] }
+        let query = nextReads.removeFirst()
+        return [query == 0x54 ? frame(0x54, [15: 0xF2]) : frame(query)]
+    }
+
+    // Only the transport (or offline replay) can mark a query as sent.
+    func didSend(_ packet: Data, at time: Date) {
+        guard identified else { return }
+        if packet == frame(0x54, [15: 0xF2]) { pendingReplies[0x54] = time }
+        if packet == frame(0x5B) { pendingReplies[0x5C] = time }
+        for kind in KSDecoration.allCases {
+            if packet == frame(kind.query) { pendingReplies[kind.reply] = time }
+            if packet == frame(kind.modeQuery) { pendingReplies[kind.modeReply] = time }
+        }
+    }
+
+    func decorationPacket(_ kind: KSDecoration, enabled: Bool, sample: Telemetry) -> Data? {
+        guard identified, validSamples >= 2, let state = sample.decorations[kind],
+              state.enabled != enabled, (0...30).contains(Date().timeIntervalSince(state.received)) else { return nil }
+        return frame(kind.command, [2: kind.value(enabled)])
+    }
+
+    func palettePacket(_ original: KSPalette, slot: Int, rgb: Int, sample: Telemetry) -> Data? {
+        guard identified, validSamples >= 2, sample.ledPalette == original,
+              (0...30).contains(Date().timeIntervalSince(original.received)),
+              let colors = original.replacing(slot, with: rgb) else { return nil }
+        var result = frame(0x59)
+        for (index, color) in colors.enumerated() {
+            result[2 + 3 * index] = UInt8(truncatingIfNeeded: color >> 16)
+            result[3 + 3 * index] = UInt8(truncatingIfNeeded: color >> 8)
+            result[4 + 3 * index] = UInt8(truncatingIfNeeded: color)
+        }
+        return result
+    }
+
+    func headlightPacket(_ target: KSHeadlight, preserving voice: UInt8, sample: Telemetry) -> Data? {
+        guard identified, validSamples >= 2, let current = sample.ksHeadlight,
+              voice <= 1, current.voiceByte == voice, current.mode != target,
+              (0...3).contains(Date().timeIntervalSince(current.received)) else { return nil }
+        return frame(0x73, [2: target.rawValue, 3: voice])
+    }
+
+    func modePacket(_ kind: KSDecoration, target: KSMode, sample: Telemetry) -> Data? {
+        guard identified, validSamples >= 2, let current = sample.decorationModes[kind],
+              target != current.mode, (0...30).contains(Date().timeIntervalSince(current.received)) else { return nil }
+        return frame(kind.modeCommand, [2: target.rawValue])
+    }
+
+    func requestMode(_ kind: KSDecoration) {
+        nextReads.removeAll { $0 == kind.modeQuery }
+        nextReads.insert(kind.modeQuery, at: 0)
+        pendingReplies[kind.modeReply] = nil
+    }
+
+    func requestBrightness() {
+        nextReads.removeAll { $0 == 0x54 }
+        nextReads.insert(0x54, at: 0)
+        pendingReplies[0x54] = nil
+    }
+
+    func brightnessPacket(_ target: Int, from original: Int, sample: Telemetry) -> Data? {
+        guard identified, validSamples >= 2, sample.headlightBrightness == original,
+              let read = sample.brightnessReceived, (0...30).contains(Date().timeIntervalSince(read)),
+              (1...100).contains(target), (1...5).contains(abs(target - original)) else { return nil }
+        return frame(0x54, [4: UInt8(target), 14: 1, 15: 0xF2])
+    }
+
+    func requestPalette() {
+        nextReads.removeAll { $0 == 0x5B }
+        nextReads.insert(0x5B, at: 0)
+        pendingReplies[0x5C] = nil
+    }
+
+    func requestReadback(_ kind: KSDecoration) {
+        nextReads.removeAll { $0 == kind.query }
+        nextReads.insert(kind.query, at: 0)
+        pendingReplies[kind.reply] = nil
+    }
+
+    private var outputReceived: Date?
+    private var alarms: (UInt8, UInt8, UInt8) = (0, 0, 0)
+
+    func feed(_ data: Data, into t: inout Telemetry, cells: Int) -> Bool {
+        feed(data, into: &t, cells: cells, at: .now)
+    }
+
+    func feed(_ data: Data, into t: inout Telemetry, cells: Int, at now: Date) -> Bool {
+        buf += data
+        var updated = false
+        while buf.count >= 20 {
+            guard let h = buf.firstIndex(of: [0xAA, 0x55]) else { buf = Array(buf.suffix(1)); break }
+            if h > 0 { buf.removeFirst(h); continue }
+            let f = Bytes(Array(buf[0..<20]))
+            buf.removeFirst(20)
+            switch f[16] {
+            case 0x52, 0x4D:
+                guard let kind = KSDecoration.allCases.first(where: { $0.modeReply == f[16] }),
+                      identified, let mode = KSMode(rawValue: f[2]), f[18] == 90, f[19] == 90,
+                      let sent = pendingReplies.removeValue(forKey: f[16]),
+                      (0...3).contains(now.timeIntervalSince(sent)) else {
+                    stats.rejected += 1
+                    continue
+                }
+                t.decorationModes[kind] = KSModeState(mode: mode, received: now)
+                stats.decoded += 1
+                updated = true
+            case 0x5C:
+                guard identified, f[18] == 90, f[19] == 90,
+                      let sent = pendingReplies.removeValue(forKey: 0x5C),
+                      (0...3).contains(now.timeIntervalSince(sent)) else {
+                    stats.rejected += 1
+                    continue
+                }
+                var colors: [Int] = []
+                for i in stride(from: 2, through: 11, by: 3) {
+                    colors.append((Int(f[i]) << 16) | (Int(f[i + 1]) << 8) | Int(f[i + 2]))
+                }
+                t.ledPalette = KSPalette(colors: colors, received: now)
+                stats.decoded += 1
+                updated = true
+            case 0x6E, 0x4A:
+                guard let kind = KSDecoration.allCases.first(where: { $0.reply == f[16] }),
+                      identified, f[2] <= 1, f[18] == 0x5A, f[19] == 0x5A,
+                      let sent = pendingReplies.removeValue(forKey: f[16]),
+                      (0...3).contains(now.timeIntervalSince(sent)) else {
+                    stats.rejected += 1
+                    continue
+                }
+                t.decorations[kind] = KSDecorationState(enabled: f[2] == kind.value(true), received: now)
+                stats.decoded += 1
+                updated = true
+            case 0x54:
+                guard identified, (1...100).contains(f[4]), f[14] == 0, f[17] == 20, f[18] == 90, f[19] == 90,
+                      let sent = pendingReplies.removeValue(forKey: 0x54),
+                      (0...3).contains(now.timeIntervalSince(sent)) else { stats.rejected += 1; continue }
+                t.brightnessReceived = now
+                t.headlightBrightness = Int(f[4])
+                stats.decoded += 1
+                updated = true
+            case 0xBB:
+                let name = String(decoding: f.b[2..<16].prefix(while: { $0 != 0 }), as: UTF8.self)
+                let parts = name.split(separator: "-")
+                guard parts.count == 3, parts[0] == "KS", let code = Int(parts[2]), (0...9999).contains(code) else {
+                    stats.rejected += 1
+                    continue
+                }
+                let model = "KS-" + String(parts[1])
+                let known = Self.supported.contains(model) && code > 0 && f[18] == 0x5A && f[19] == 0x5A
+                let version = String(format: "%d.%02d", code / 100, code % 100)
+                if !known || model != t.controllerModel || version != t.firmwareVersion {
+                    outputReceived = nil
+                    t.pwmReceived = false
+                    t.pwm = 0
+                    alarms = (0, 0, 0)
+                    t.headlightBrightness = nil
+                    t.brightnessReceived = nil
+                    t.speedAlarms = []
+                    t.reportedLimit = nil
+                    t.ksHeadlight = nil
+                    t.decorationModes.removeAll()
+                    t.ledPalette = nil
+                    t.decorations.removeAll()
+                    pendingReplies.removeAll()
+                    nextReads.removeAll()
+                    requestedDetails = false
+                }
+                identified = known
+                t.controllerModel = model
+                t.firmwareVersion = version
+                stats.decoded += 1
+                updated = true
+            case 0xB3:
+                let bytes = Array(f.b[2..<16]) + Array(f.b[17..<20])
+                let serial = bytes.prefix(while: { $0 != 0 })
+                guard !serial.isEmpty, serial.allSatisfy({ (32...126).contains($0) }) else {
+                    stats.rejected += 1
+                    continue
+                }
+                t.controllerSerial = String(decoding: serial, as: UTF8.self)
+                stats.decoded += 1
+                updated = true
+            case 0xF1, 0xF2:
+                let pack = Int(f[16]) - 0xF1
+                let page = Int(f[17])
+                switch page {
+                case 0:
+                    t.packInfoDates[pack] = now
+                    t.packStatus[pack] = KSPackStatus(f)
+                    let cycles = f.s16le(10)
+                    t.packCycles[pack] = cycles >= 0 ? cycles : nil
+                case 1:
+                    let values = (0..<6).map { Double(f.s16le(2 + 2 * $0) - 2730) / 10 }
+                    t.temperatureDates[pack] = now
+                    t.packTemperatures[pack] = values.filter { (-50...125).contains($0) }
+                case 2...6:
+                    let base = (page - 2) * 7
+                    guard (8...35).contains(cells), base < cells else { continue }
+                    if page == 2 { packPages[pack] = Array(repeating: 0, count: cells) }
+                    guard packPages[pack].count == cells else { continue }
+                    for i in 0..<min(7, cells - base) {
+                        let mv = f.u16le(2 + i * 2)
+                        packPages[pack][base + i] = (2001...4499).contains(mv) ? Double(mv) / 1000 : 0
+                    }
+                    t.bms[pack] = packPages[pack].contains(0) ? nil : packPages[pack]
+                    t.cellDates[pack] = t.bms[pack] == nil ? nil : Date()
+                    t.cellVoltages = t.bms.keys.sorted().flatMap { t.bms[$0] ?? [] }
+                    t.cellPacks = t.bms.count
+                default: continue
+                }
+                stats.decoded += 1
+                updated = true
+            case 0xA9:
+                guard (1000...30000).contains(f.u16le(2)), abs(f.s16le(4)) <= 20000 else {
+                    stats.rejected += 1
+                    continue
+                }
+                if f[17] == 20 && f[18] == 90 && f[19] == 90 { validSamples = min(2, validSamples + 1) }
+                t.voltage = Double(f.u16le(2)) / 100
+                if let outputReceived, !(0...3).contains(now.timeIntervalSince(outputReceived)) {
+                    t.pwmReceived = false
+                    t.pwm = 0
+                    self.outputReceived = nil
+                }
+                t.speed = abs(Double(f.s16le(4)) / 100)
+                t.totalDistance = Double(f.u32ks(6)) / 1000
+                t.current = Double(f.s16le(10)) / 100
+                t.temperature = Double(f.s16le(12)) / 100
+                t.sampleReceived = true
+                t.timestamp = now
+                stats.decoded += 1; updated = true
+            case 0xB9:
+                t.tripReceived = true
+                t.tripDistance = Double(f.u32ks(2)) / 1000
+                t.lightOn = f[10] == 18 ? true : (f[10] == 19 ? false : nil)
+                if identified, let mode = KSHeadlight(rawValue: f[10]), f[11] <= 1,
+                   f[18] == 90, f[19] == 90 {
+                    t.ksHeadlight = KSHeadlightState(mode: mode, voiceByte: f[11], received: now)
+                } else { t.ksHeadlight = nil }
+                stats.decoded += 1; updated = true
+            case 0xF5:
+                guard f[17] == 20, f[18] == 90, f[19] == 90, f[15] <= 100 else {
+                    stats.rejected += 1
+                    continue
+                }
+                outputReceived = now
+                t.pwmReceived = true
+                t.pwm = Double(f[15])
+                stats.decoded += 1; updated = true
+            case 0xA4, 0xB5:
+                guard identified, f[17] == 20, f[18] == 90, f[19] == 90,
+                      [4,6,8,10].allSatisfy({ f[$0] != 255 }) else { stats.rejected += 1; continue }
+                t.speedAlarms = [Int(f[4]), Int(f[6]), Int(f[8])]
+                alarms = (f[4], f[6], f[8])
+                t.reportedLimit = Double(f[10])
+                stats.decoded += 1; updated = true
+            default: break
+            }
+        }
+        return updated
+    }
+
+    private func frame(_ cmd: UInt8, _ payload: [Int: UInt8] = [:]) -> Data {
+        var f = [UInt8](repeating: 0, count: 20)
+        f[0] = 0xAA; f[1] = 0x55
+        for (i, v) in payload { f[i] = v }
+        f[16] = cmd; f[17] = 0x14; f[18] = 0x5A; f[19] = 0x5A
+        return Data(f)
+    }
+
+    func encode(_ cmd: WheelCommand) -> [Data] {
+        switch cmd {
+        case .horn: return [frame(0x88)]
+        case .light: return [] // Requires a recent B9 to preserve voice settings.
+        case .pedals(let m): return [frame(0x87, [2: ["hard": 0, "medium": 1, "soft": 2][m.rawValue]!, 3: 0xE0])]
+        case .setSpeedLimit(let kmh):
+            let k = UInt8(max(1, min(99, kmh)))
+            let a1 = min(alarms.0 == 0 ? k : alarms.0, k), a2 = min(alarms.1 == 0 ? k : alarms.1, k), a3 = min(alarms.2 == 0 ? k : alarms.2, k)
+            return [frame(0x85, [2: a1, 4: a2, 6: a3, 8: k])]
+        case .requestSettings: return [frame(0x98)]
+        case .keepAlive, .lock: return []
+        }
+    }
+}
+
+// MARK: - InMotion V2 (V11, V12, V13, V14, P6)
+
+enum P6LightChange: Equatable {
+    case logo(Int)
+    case tail(Bool)
+    case indicators(Int)
+
+    static let indicatorNames = ["Clignotants", "Feux de détresse", "Toujours allumés", "Toujours éteints", "Avec le feu arrière"]
+    var title: String {
+        switch self {
+        case .logo(let level): return "Logo à \(level) %"
+        case .tail(let solid): return solid ? "Feu arrière intense" : "Feux de détresse arrière"
+        case .indicators(let mode): return Self.indicatorNames[safe: mode] ?? "Mode inconnu"
+        }
+    }
+}
+
+struct InMotionPedals: Equatable {
+    let mode: Int?
+    let sensitivity: Int?
+
+    init(_ body: Bytes, offset: Int) {
+        let value = Int(body[offset] & 15)
+        mode = value <= 1 ? value : nil
+        let level = body[offset + 1 + min(value, 1)]
+        sensitivity = value <= 1 && level <= 100 ? Int(level) : nil
+    }
+}
+
+struct P6Settings: Equatable {
+    let pedals: InMotionPedals
+    let logo: Int?
+    let tail: Bool
+    let indicators: Int?
+    func control(_ change: P6LightChange) -> [UInt8]? {
+        guard (0...15).contains(Date().timeIntervalSince(received)) else { return nil }
+        switch change {
+        case .logo(let value):
+            guard let logo, logo != value, (0...100).contains(value) else { return nil }
+            return [0x44, UInt8(value)]
+        case .tail(let value):
+            guard value != tail else { return nil }
+            return [0x3B, value ? 1 : 0]
+        case .indicators(let value):
+            guard let indicators, indicators != value, (0...4).contains(value) else { return nil }
+            return [0x30, UInt8(value)]
+        }
+    }
+    func matches(_ change: P6LightChange) -> Bool {
+        switch change {
+        case .logo(let level): return logo == level
+        case .tail(let solid): return tail == solid
+        case .indicators(let mode): return indicators == mode
+        }
+    }
+
+    let received: Date
+    let daytime: Bool
+    let volume: Int?
+    let pedalAngle: Double
+    let split: Bool
+    let acceleration: Int
+    let braking: Int
+    let handleButton: Bool
+    let motorSound: Bool
+    let transport: Bool
+    let tiltback: Double?
+    let alarm: Double
+    let pwmAlarm1: Double?
+    let pwmAlarm2: Double?
+    let dynamicPWM: Double?
+
+    // Offsets include A0 20. Never use these values to enforce a speed limit.
+    init?(_ b: Bytes) {
+        guard b.count >= 51, b[0] == 0xA0, b[1] == 0x20 else { return nil }
+        received = .now
+        logo = b[42] <= 100 ? Int(b[42]) : nil
+        tail = b[50] & 4 != 0
+        let mode = Int(b[49] >> 7) | (Int(b[50] & 3) << 1)
+        indicators = mode <= 4 ? mode : nil
+        daytime = b[49] & 32 != 0
+        volume = b[29] <= 100 ? Int(b[29]) : nil
+        pedals = InMotionPedals(b, offset: 26)
+        pedalAngle = Double(b.s16le(22)) / 100
+        split = b[49] & 1 != 0
+        acceleration = Int(b[38])
+        braking = Int(b[39])
+        handleButton = b[47] & 4 != 0
+        motorSound = b[48] & 4 != 0
+        transport = b[47] & 64 != 0
+        tiltback = b.u16le(10) == 20000 ? nil : Double(b.u16le(10)) / 100
+        alarm = Double(b.u16le(12)) / 100
+        func pwm(_ index: Int) -> Double? {
+            let raw = b.u16le(index)
+            return (1...10000).contains(raw) ? Double(raw) / 100 : nil
+        }
+        dynamicPWM = pwm(16)
+        pwmAlarm1 = pwm(18)
+        pwmAlarm2 = pwm(20)
+    }
+}
+
+struct WheelControlIdentity: Equatable {
+    let device: UUID
+    let connection: UUID
+    let profile: BLEProfile
+    let model: String?
+    let firmware: String?
+    let firmwareCode: Int?
+}
+
+struct WheelProposal: Equatable {
+    let action: WheelManualAction
+    let identity: WheelControlIdentity
+    let stoppedSince: Date
+    let originalLevel: Int?
+    let packet: Data
+    let created: Date
+
+    enum ReadbackState: Equatable {
+        case waiting, eligible, expired, changed, interrupted
+    }
+
+    /// The GATT callback and the matching controller value can arrive in either order.
+    /// Eligibility only allows a comparison. It is not a successful controller reply.
+    func readback(identity current: WheelControlIdentity?, stoppedSince stop: Date?,
+                  sample: Telemetry, subscribed: Bool, awaitingWrite: Bool,
+                  sent: Date, now: Date) -> ReadbackState {
+        guard identity == current else { return .changed }
+        guard subscribed, stop == stoppedSince, sample.sampleReceived, sample.errorCode == nil,
+              sample.speed == 0, sample.voltage > 0 else { return .interrupted }
+        let timeout: Double
+        if case .veteran = action { timeout = 12 } else { timeout = 3 }
+        guard sent >= created, (0...timeout).contains(now.timeIntervalSince(sent)) else { return .expired }
+        guard !awaitingWrite, (0...1).contains(now.timeIntervalSince(sample.timestamp)) else { return .waiting }
+        return .eligible
+    }
+
+    func valid(identity current: WheelControlIdentity?, stoppedSince stop: Date?,
+               level: Int?, packet candidate: Data?, at now: Date) -> Bool {
+        identity == current && stoppedSince == stop && originalLevel == level &&
+        candidate == packet && (0...15).contains(now.timeIntervalSince(created))
+    }
+}
+
+enum WheelManualAction: Equatable {
+    case p6Light(P6LightChange)
+    case veteran(Int, VeteranChange)
+    case ksBrightness(Int, Int)
+    case ksHeadlight(KSHeadlight, UInt8)
+    case mode(KSDecoration, KSMode)
+    case palette(KSPalette, Int, Int)
+    case decoration(KSDecoration, Bool)
+    case legacyLEDs(Bool)
+    case volume(Int)
+    case headlight(Bool)
+    case daytime(Bool)
+
+    static func allowed(_ sample: Telemetry, since stopped: Date?, at now: Date) -> Bool {
+        guard let stopped, sample.sampleReceived, sample.errorCode == nil,
+              sample.speed == 0, sample.voltage > 0 else { return false }
+        return sample.timestamp.timeIntervalSince(stopped) >= 1 &&
+            (0...1).contains(now.timeIntervalSince(sample.timestamp))
+    }
+
+    static func matches(_ name: String) -> Bool {
+        name.uppercased().trimmingCharacters(in: .whitespacesAndNewlines)
+            .range(of: #"^(INMOTION[ _-]*)?P6($|[ _-][A-Z0-9_-]+$)"#, options: .regularExpression) != nil
+    }
+}
+
+struct InMotionVSettings: Equatable {
+    let pedals: InMotionPedals
+    let pedalAngle: Double?
+    let tiltback: Double?
+    let speedAlarm: Double?
+    let volume: Int?
+    let daytime: Bool?
+    let received: Date
+    init?(_ body: Bytes, model: String) {
+        guard body.count >= 40, body[0] == 0xA0, body[1] == 0x20,
+              ["V11Y", "V13", "V14"].contains(model) else { return nil }
+        pedals = InMotionPedals(body, offset: 12)
+        let angle = body.s16le(10)
+        pedalAngle = (-1500...1500).contains(angle) ? Double(angle) / 100 : nil
+        let speed = body.u16le(2)
+        tiltback = (1...19999).contains(speed) ? Double(speed) / 100 : nil
+        let alarm = body.u16le(4)
+        speedAlarm = model == "V14" && (1...19999).contains(alarm) ? Double(alarm) / 100 : nil
+        volume = model != "V11Y" && body[17] <= 100 ? Int(body[17]) : nil
+        let day = (body[32] >> 2) & 3
+        daytime = day <= 1 ? day == 1 : nil
+        received = .now
+    }
+}
+
+final class InMotionV2Protocol: WheelProtocol {
+    let vModel: String?
+    private(set) var receivedLightingStatus = false
+    private(set) var vSettings: InMotionVSettings?
+    let isP6: Bool
+
+    private(set) var settings: P6Settings?
+    private var nextRead = Date.distantPast
+    func refreshSettings() { nextRead = .distantPast }
+
+    // Dedicated explicit actions. The generic automatic command path stays closed.
+    func lightingPacket(_ request: WheelManualAction) -> Data? {
+        guard receivedLightingStatus else { return nil }
+        switch request {
+        case .p6Light(let change):
+            guard isP6, let bytes = settings?.control(change) else { return nil }
+            return message(.control, bytes)
+        case .legacyLEDs, .decoration, .palette, .mode, .ksHeadlight, .ksBrightness, .veteran: return nil
+        case .headlight(let enabled):
+            let value: UInt8 = enabled ? 1 : 0
+            return message(.control, isP6 ? [0x50, value, value] : [0x50, value])
+        case .volume(let level):
+            guard let current = settings?.volume ?? vSettings?.volume, let read = settings?.received ?? vSettings?.received, (1...100).contains(level),
+                  (1...5).contains(abs(current - level)),
+                  (0...15).contains(Date().timeIntervalSince(read)) else { return nil }
+            return message(.control, [0x26, UInt8(level)])
+        case .daytime(let enabled):
+            if !isP6 {
+                guard let snapshot = vSettings, let day = snapshot.daytime, enabled != day,
+                      (0...15).contains(Date().timeIntervalSince(snapshot.received)) else { return nil }
+                return message(.control, [0x2D, enabled ? 1 : 0])
+            }
+            guard let settings, settings.daytime != enabled,
+                  (0...15).contains(Date().timeIntervalSince(settings.received)) else { return nil }
+            return message(.control, [0x4E, enabled ? 1 : 0])
+        }
+    }
+
+    private(set) var stats = DecoderStats()
+    let brand = WheelBrand.inmotion
+    /// La P6 ne renvoie pas de limite. Aucune écriture automatique.
+    let reportsLimit: Bool
+    private var buf: [UInt8] = []
+
+    // Offsets relative to response opcode 0x84, not to the BLE notification.
+    struct Layout {
+        let minimum: Int
+        let speed: Int
+        let pwm: Int
+        let temperature: Int
+
+        static func select(_ model: String) -> Layout? {
+            let name = model.uppercased().replacingOccurrences(of: "INMOTION", with: "")
+                .trimmingCharacters(in: .whitespacesAndNewlines.union(.init(charactersIn: "-_")))
+            if name.hasPrefix("V11Y") || name.hasPrefix("V12S") || name.hasPrefix("V13") || name.hasPrefix("P6") {
+                return Layout(minimum: 87, speed: 9, pwm: 15, temperature: 59)
+            }
+            if name.hasPrefix("V14") { return Layout(minimum: 88, speed: 9, pwm: 15, temperature: 59) }
+            if name.hasPrefix("V12") || name.hasPrefix("V6") { return Layout(minimum: 67, speed: 5, pwm: 9, temperature: 41) }
+            if name.hasPrefix("V11") { return Layout(minimum: 69, speed: 5, pwm: 9, temperature: 43) }
+            if name.hasPrefix("X1") || name.hasPrefix("V9") { return Layout(minimum: 67, speed: 9, pwm: 15, temperature: 59) }
+            return nil
+        }
+    }
+    let layout: Layout?
+    init(model: String) {
+        isP6 = WheelManualAction.matches(model)
+        let normalized = model.uppercased().trimmingCharacters(in: .whitespacesAndNewlines)
+        vModel = ["V11Y", "V13", "V14"].first { candidate in
+            normalized.range(of: "^(INMOTION[ _-]*)?" + candidate + "($|[ _-][A-Z0-9_-]+$)", options: .regularExpression) != nil
+        }
+        layout = Layout.select(model)
+        reportsLimit = !model.uppercased().contains("P6")
+    }
+
+    private enum Cmd: UInt8 { case mainInfo = 0x02, realTime = 0x04, settings = 0x20, control = 0x60 }
+
+    func feed(_ data: Data, into t: inout Telemetry, cells: Int) -> Bool {
+        buf += data
+        var updated = false
+        while let frame = nextFrame() {
+            guard frame.count >= 3 else { continue }
+            let prefix = frame[0] == 0x12 ? 1 : ([0x13, 0x16].contains(frame[0]) ? 2 : 0)
+            let body = Bytes(Array(frame.dropFirst(2 + prefix)))
+            if receivedLightingStatus, body.count >= 2, body[0] == 0xA0, body[1] == 0x20 {
+                if let vModel, let snapshot = InMotionVSettings(body, model: vModel) { vSettings = snapshot }
+                else if isP6, let snapshot = P6Settings(body) { settings = snapshot }
+                else { stats.rejected += 1 }
+                continue
+            }
+            guard body.count > 0, body[0] == 0x84 else { continue }
+            guard let layout, body.count >= layout.minimum else {
+                stats.rejected += 1
+                continue
+            }
+            let voltage = Double(body.u16le(1)) / 100
+            let speed = abs(Double(body.s16le(layout.speed))) / 100
+            let duty = abs(Double(body.s16le(layout.pwm))) / 100
+            let temp = Double(Int8(bitPattern: body[layout.temperature])) + 80
+            guard voltage > 0, voltage < 300, speed <= 200, duty <= 110, temp <= 150 else {
+                stats.rejected += 1
+                continue
+            }
+            if isP6 || vModel != nil, body.count >= 87 {
+                receivedLightingStatus = true
+                if let vModel { t.controllerModel = vModel }
+                t.lightOn = body[77] & 0x02 != 0
+                let errors = UInt32(body.u16le(79)) | (UInt32(body.u16le(81)) << 16)
+                t.errorCode = errors == 0 ? nil : String(format: "0x%08X", errors)
+            }
+            t.voltage = voltage
+            t.current = Double(body.s16le(3)) / 100
+            t.speed = speed
+            t.pwm = min(100, duty)
+            t.temperature = temp
+            t.sampleReceived = true
+            t.timestamp = .now
+            stats.decoded += 1
+            updated = true
+        }
+        return updated
+    }
+
+    /// Extrait une trame AA AA … en retirant les échappements A5 et en vérifiant le XOR.
+    private func nextFrame() -> [UInt8]? {
+        // An unescaped AA may be the first half of a new header split over BLE notifications.
+        scan: while true {
+            guard let h = buf.firstIndex(of: [0xAA, 0xAA]) else {
+                buf = buf.last == 0xAA ? [0xAA] : []
+                return nil
+            }
+            if h > 0 { buf.removeFirst(h) }
+            var out: [UInt8] = []
+            var i = 2, escaped = false
+            while i < buf.count {
+                let c = buf[i]
+                if !escaped && c == 0xA5 { escaped = true; i += 1; continue }
+                if !escaped && c == 0xAA {
+                    guard i + 1 < buf.count else { return nil }
+                    if buf[i + 1] == 0xAA {
+                        buf.removeFirst(i)
+                        stats.rejected += 1
+                        continue scan
+                    }
+                }
+                out.append(c); escaped = false; i += 1
+                if out.count >= 2, out.count == Int(out[1]) + 3 {
+                    buf.removeFirst(i)
+                    let check = out.dropLast().reduce(0, ^)
+                    guard check == out.last else { stats.checksumFailure(); continue scan }
+                    return Array(out.dropLast())
+                }
+            }
+            return nil
+        }
+    }
+
+    private func message(_ cmd: Cmd, _ data: [UInt8] = [], flags: UInt8 = 0x14) -> Data {
+        var body: [UInt8] = [flags, UInt8(data.count + 1), cmd.rawValue] + data
+        body.append(body.reduce(0, ^))
+        var escaped: [UInt8] = []
+        for c in body { if c == 0xAA || c == 0xA5 { escaped.append(0xA5) }; escaped.append(c) }
+        return Data([0xAA, 0xAA] + escaped)
+    }
+
+    func encode(_ cmd: WheelCommand) -> [Data] {
+        switch cmd {
+        case .horn: return [message(.control, [0x41, 0x18, 0x01])]             // VALIDER : son n°0x18
+        case .light: return [] // Only explicit, model-specific lighting requests.
+        case .pedals(let m): return [message(.control, [0x2C, ["soft": 0, "medium": 1, "hard": 2][m.rawValue]!])]  // VALIDER
+        case .setSpeedLimit(let kmh):
+            let v = UInt16(max(1, min(99, kmh)) * 100)
+            return [message(.control, [0x21, UInt8(v & 0xFF), UInt8(v >> 8)])]
+        case .lock(let on): return [message(.control, [0x31, on ? 1 : 0])]
+        case .requestSettings: return receivedLightingStatus ? [message(.settings, [0x20])] : []
+        case .keepAlive: return pollFrames()
+        }
+    }
+
+    func pollFrames() -> [Data] {
+        guard layout != nil else { return [] }
+        var frames = [message(.realTime)]
+        if receivedLightingStatus, Date() >= nextRead {
+            nextRead = Date().addingTimeInterval(10)
+            frames += encode(.requestSettings)
+        }
+        return frames
+    }
+}
+
+extension Array {
+    subscript(safe i: Int) -> Element? { indices.contains(i) ? self[i] : nil }
+}
+
+extension WheelManualAction {
+    var settingDescription: String {
+        switch self {
+        case .p6Light(let change): return change.title
+        case .veteran(_, .beeper(let value)): return "Volume des bips à \(value) %"
+        case .veteran(_, .lamp(let on)): return on ? "Allumer le phare" : "Éteindre le phare"
+        case .veteran(_, .brightness(let value)): return "Rétroéclairage à \(value) %"
+        case .veteran(_, .display(let mode)): return mode == 0 ? "Afficher en km/h" : "Afficher en mph"
+        case .ksBrightness(_, let value): return "Luminosité du phare à \(value) %"
+        case .ksHeadlight(let mode, _): return "Phare · " + mode.title
+        case .mode(let kind, let target): return kind.rawValue + " · " + kind.label(target)
+        case .palette(_, let index, let rgb):
+            return String(format: "Couleur %d → #%06X", index + 1, rgb)
+        case .decoration(let kind, let on): return (on ? "Activer " : "Désactiver ") + kind.rawValue
+        case .legacyLEDs(let on): return on ? "Activer les LED" : "Désactiver les LED"
+        case .volume(let value): return "Régler le volume à \(value) %"
+        case .headlight(let on): return on ? "Allumer le phare" : "Éteindre le phare"
+        case .daytime(let on): return on ? "Activer les feux de jour" : "Désactiver les feux de jour"
+        }
+    }
+}
