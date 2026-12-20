@@ -297,10 +297,10 @@ struct KnownWheel: Codable, Identifiable, Hashable {
     var name: String            // nom annoncé en Bluetooth
     var brand: WheelBrand
     var model: String
-    var cells: Int              // 16S…60S
+    var cells: Int              // 13S…60S
     /// Vrai quand le propriétaire a choisi la tension (sinon détection automatique).
     var cellsChosen: Bool?
-    var capacityWh: Double      // apprise au fil des charges
+    var capacityWh: Double      // capacité nominale
     var serial: String
     var odometerKm: Double
     var lastBattery: Double
@@ -314,6 +314,15 @@ struct KnownWheel: Codable, Identifiable, Hashable {
     var profileWarnings: [String: WheelWarnings]?
     var lastProfile: String?
     var batteryHistory: [PackSnapshot]?
+    var batteryModelID: String?
+    var manualPackName: String?
+    var capacityChosen: Bool?
+    var learnedWhPerKm: Double?
+    var gaugeEmptyCV: Int?
+    var gaugeFullCV: Int?
+    var rangeReserve: Int?
+    var rideLimits: RideLimits?
+    var packChangedAt: Date?
     var controllerReference: ControllerReference?
 
     var fullVoltage: Double { Double(cells) * 4.2 }
@@ -339,13 +348,7 @@ enum WheelCatalog {
         return fallback
     }
 
-    /// Packs courants : le nombre de cellules est corrigé automatiquement à partir de la tension mesurée.
-    static let packs = [16, 20, 24, 30, 32, 36, 40, 42, 50, 56, 60]
-
-    /// Plus petit pack compatible avec une tension mesurée (une batterie pleine fait 4,2 V/cellule).
-    static func guessCells(fromVoltage v: Double) -> Int {
-        packs.first { Double($0) * 4.25 >= v } ?? 60
-    }
+    static let packs = [13, 16, 20, 24, 30, 32, 36, 37, 40, 42, 50, 56, 60]
 
     /// Anciennes InMotion (V5, V8, V10, L6, L8, R1, Glide) : protocole « V1 ».
     static func isInMotionV1(name: String) -> Bool {
@@ -415,5 +418,226 @@ struct ControlCheck: Identifiable {
     var summary: String {
         [date.formatted(), model, profile, "Firmware " + version, command,
          confirmed ? "Retour conforme" : "Sans confirmation", result, observation].joined(separator: " · ")
+    }
+}
+
+/// Caractéristiques nominales pour le calcul local uniquement. Aucune écriture BLE.
+struct BatteryProfile {
+    let brand: WheelBrand
+    let model: String
+    let series: Int
+    let wh: Double?
+    static let catalog: [BatteryProfile] = [
+        .init(brand: .inmotion, model: "E20", series: 13, wh: nil),
+        .init(brand: .inmotion, model: "E20L", series: 13, wh: nil),
+        .init(brand: .inmotion, model: "V8", series: 20, wh: 480),
+        .init(brand: .inmotion, model: "V8F", series: 20, wh: 518),
+        .init(brand: .inmotion, model: "V8S", series: 20, wh: 728),
+        .init(brand: .inmotion, model: "V9", series: 20, wh: 750),
+        .init(brand: .inmotion, model: "V10", series: 20, wh: 650),
+        .init(brand: .inmotion, model: "V10F", series: 20, wh: 960),
+        .init(brand: .inmotion, model: "V10S", series: 20, wh: nil),
+        .init(brand: .inmotion, model: "V10SF", series: 20, wh: nil),
+        .init(brand: .inmotion, model: "V10T", series: 20, wh: nil),
+        .init(brand: .inmotion, model: "V10FT", series: 20, wh: nil),
+        .init(brand: .inmotion, model: "V11", series: 20, wh: 1500),
+        .init(brand: .inmotion, model: "V11Y", series: 20, wh: 1500),
+        .init(brand: .inmotion, model: "V12S", series: 20, wh: 1440),
+        .init(brand: .inmotion, model: "V12", series: 24, wh: 1750),
+        .init(brand: .inmotion, model: "V12 HT", series: 24, wh: 1750),
+        .init(brand: .inmotion, model: "V12 HS", series: 24, wh: 1750),
+        .init(brand: .inmotion, model: "V12 Pro", series: 24, wh: 1750),
+        .init(brand: .inmotion, model: "V13", series: 30, wh: 3024),
+        .init(brand: .inmotion, model: "V13 Pro", series: 30, wh: nil),
+        .init(brand: .inmotion, model: "V14", series: 32, wh: 2400),
+        .init(brand: .inmotion, model: "P6", series: 56, wh: 4200),
+        .init(brand: .inmotion, model: "X1", series: 56, wh: nil),
+        .init(brand: .nosfet, model: "Apex", series: 36, wh: 2700),
+        .init(brand: .nosfet, model: "Aeon", series: 36, wh: 1300),
+        .init(brand: .nosfet, model: "Aero", series: 30, wh: 1110),
+        .init(brand: .nosfet, model: "Xeno", series: 30, wh: 2200),
+        .init(brand: .leaperkim, model: "Sherman", series: 24, wh: nil),
+        .init(brand: .leaperkim, model: "Sherman Max", series: 24, wh: nil),
+        .init(brand: .leaperkim, model: "Abrams", series: 24, wh: nil),
+        .init(brand: .leaperkim, model: "Sherman S", series: 24, wh: nil),
+        .init(brand: .leaperkim, model: "Patton", series: 30, wh: 2220),
+        .init(brand: .leaperkim, model: "Patton S", series: 30, wh: 2220),
+        .init(brand: .leaperkim, model: "Lynx", series: 36, wh: 2700),
+        .init(brand: .leaperkim, model: "Lynx S", series: 36, wh: 2700),
+        .init(brand: .leaperkim, model: "Sherman L", series: 36, wh: 4000),
+        .init(brand: .leaperkim, model: "Oryx", series: 42, wh: 4700),
+        .init(brand: .leaperkim, model: "Sherman P", series: 42, wh: nil),
+        .init(brand: .kingsong, model: "14S", series: 16, wh: nil),
+        .init(brand: .kingsong, model: "14M", series: 16, wh: nil),
+        .init(brand: .kingsong, model: "14D", series: 16, wh: nil),
+        .init(brand: .kingsong, model: "16S", series: 16, wh: nil),
+        .init(brand: .kingsong, model: "18S", series: 16, wh: nil),
+        .init(brand: .kingsong, model: "16X", series: 20, wh: 1554),
+        .init(brand: .kingsong, model: "18L", series: 20, wh: nil),
+        .init(brand: .kingsong, model: "18XL", series: 20, wh: nil),
+        .init(brand: .kingsong, model: "S16", series: 20, wh: nil),
+        .init(brand: .kingsong, model: "S18", series: 20, wh: nil),
+        .init(brand: .kingsong, model: "S19", series: 24, wh: nil),
+        .init(brand: .kingsong, model: "S20", series: 30, wh: nil),
+        .init(brand: .kingsong, model: "S22", series: 30, wh: nil),
+        .init(brand: .kingsong, model: "S22 Pro", series: 30, wh: nil),
+        .init(brand: .kingsong, model: "F18", series: 36, wh: nil),
+        .init(brand: .kingsong, model: "F22", series: 37, wh: nil),
+        .init(brand: .kingsong, model: "F22P", series: 42, wh: 3108),
+        .init(brand: .gotway, model: "EX30", series: 32, wh: 3600),
+        .init(brand: .gotway, model: "Blitz", series: 32, wh: 2400),
+    ]
+
+    static func find(_ brand: WheelBrand, _ name: String?) -> BatteryProfile? {
+        guard var key = name?.uppercased().trimmingCharacters(in: .whitespacesAndNewlines), !key.isEmpty else { return nil }
+        let prefixes: [String]
+        switch brand {
+        case .inmotion: prefixes = ["INMOTION"]
+        case .nosfet: prefixes = ["NOSFET", "NF"]
+        case .leaperkim: prefixes = ["LEAPERKIM", "VETERAN", "LK"]
+        case .kingsong: prefixes = ["KINGSONG", "KS"]
+        case .gotway: prefixes = ["BEGODE", "GOTWAY", "GW"]
+        default: return nil
+        }
+        let separators = CharacterSet(charactersIn: " -_")
+        for prefix in prefixes where key.hasPrefix(prefix) {
+            key = String(key.dropFirst(prefix.count)).trimmingCharacters(in: separators)
+            break
+        }
+        key = key.replacingOccurrences(of: #"[-_ ][A-F0-9]{4,16}$"#, with: "", options: .regularExpression)
+        func compact(_ value: String) -> String {
+            value.uppercased().components(separatedBy: separators).joined()
+        }
+        let target = compact(key)
+        return catalog.first { $0.brand == brand && compact($0.model) == target }
+    }
+}
+
+extension KnownWheel {
+    var detectedPack: BatteryProfile? { BatteryProfile.catalog.first { $0.brand == brand && $0.model == batteryModelID } }
+    func comparisonPercent(voltage: Double, series: Int) -> Double? {
+        guard series > 0, voltage > 0 else { return nil }
+        let empty = Double(gaugeEmptyCV ?? 330), full = Double(gaugeFullCV ?? 420)
+        guard full > empty else { return nil }
+        return max(0, min(100, (voltage * 100 / Double(series) - empty) * 100 / (full - empty)))
+    }
+    var seriesKnown: Bool { cellsChosen == true || detectedPack != nil }
+    var energyKnown: Bool {
+        if manualPackName != nil { return capacityChosen == true }
+        return capacityChosen == true || (capacityChosen == nil && capacityWh != 2400) ||
+            (detectedPack?.wh != nil && detectedPack?.series == cells)
+    }
+
+    mutating func applyPack(_ pack: BatteryProfile) {
+        guard pack.brand == brand else { return }
+        let oldCells = cells, oldWh = capacityWh
+        if model == name || model == WheelCatalog.guess(name: name).model || model == batteryModelID {
+            model = pack.model
+        }
+        if capacityChosen == nil { capacityChosen = capacityWh != 2400 }
+        batteryModelID = pack.model
+        if cellsChosen != true { cells = pack.series }
+        if manualPackName == nil, capacityChosen != true { capacityWh = cells == pack.series ? (pack.wh ?? 2400) : 2400 }
+        if cells != oldCells || capacityWh != oldWh {
+            learnedWhPerKm = nil
+            packChangedAt = .now
+        }
+    }
+}
+
+/// Bilan depuis la connexion, indépendant de l’enregistrement GPS.
+struct RideEnergy {
+    private var previous: Date?
+    private(set) var seconds = 0.0
+    private(set) var rolling = 0.0
+    private(set) var km = 0.0
+    private(set) var drawn = 0.0
+    private(set) var recovered = 0.0
+    private(set) var peak = 0.0
+    private(set) var estimated = false
+    private(set) var coveredKm = 0.0
+    private(set) var minMargin: Double?
+    private(set) var maxSpeed = 0.0
+
+    var net: Double { drawn - recovered }
+    var average: Double { rolling > 0 ? km * 3600 / rolling : 0 }
+    var consumption: Double? { coveredKm >= 0.1 ? net / coveredKm : nil }
+    var coverage: Double { km > 0 ? coveredKm * 100 / km : 0 }
+
+    mutating func update(_ t: Telemetry, currentAvailable: Bool, marginAvailable: Bool) {
+        defer { previous = t.timestamp }
+        guard let previous else { return }
+        let dt = t.timestamp.timeIntervalSince(previous)
+        guard dt > 0, dt < 2, !t.isCharging else { return }
+        seconds += dt
+        guard t.speed >= 1 else { return }
+        rolling += dt
+        let delta = t.speed * dt / 3600
+        km += delta
+        maxSpeed = max(maxSpeed, t.speed)
+        if marginAvailable { minMargin = min(minMargin ?? 100, t.margin) }
+        guard currentAvailable, t.voltage > 0, t.power.isFinite else { return }
+        estimated = estimated || t.currentEstimated
+        coveredKm += delta
+        peak = max(peak, t.power)
+        let energy = t.power * dt / 3600
+        drawn += max(0, energy)
+        recovered += max(0, -energy)
+    }
+}
+
+struct RideLimits: Codable, Hashable {
+    var lowPercent = 0
+    var lowSpeed = 0
+    var sustainedAmps = 0
+    var duration = 5
+}
+
+/// Les trois avertissements sont locaux, indépendants des alarmes constructeur.
+struct RideAdvisories {
+    enum Event { case low, speed, current }
+    private var low = false
+    private var fast = false
+    private var high = false
+    private var previous: Date?
+    private var since: Date?
+    private var lowSince: Date?
+
+    mutating func update(_ limits: RideLimits, at now: Date, percent: Double?, speed: Double, amps: Double?) -> [Event] {
+        var events: [Event] = []
+        if let previous, !(0..<2).contains(now.timeIntervalSince(previous)) {
+            since = nil
+            lowSince = nil
+        }
+        previous = now
+        if let percent, limits.lowPercent > 0 {
+            let threshold = Double(limits.lowPercent)
+            if percent <= threshold && speed >= 1 {
+                if lowSince == nil { lowSince = now }
+                if !low, let lowSince, now.timeIntervalSince(lowSince) >= 5 {
+                    low = true
+                    events.append(.low)
+                }
+            } else {
+                lowSince = nil
+                if percent >= threshold + 3 { low = false }
+            }
+            if low, limits.lowSpeed > 0, speed >= Double(limits.lowSpeed) {
+                if !fast { events.append(.speed) }
+                fast = true
+            } else if !low || speed < Double(limits.lowSpeed - 2) { fast = false }
+        } else { lowSince = nil; low = false; fast = false }
+
+        if let amps, limits.sustainedAmps > 0, amps >= Double(limits.sustainedAmps), speed >= 1 {
+            if since == nil { since = now }
+            if !high, let since, now.timeIntervalSince(since) >= Double(limits.duration) {
+                high = true
+                events.append(.current)
+            }
+        } else {
+            since = nil
+            if (amps ?? 0) < Double(limits.sustainedAmps) * 0.9 || speed < 1 { high = false }
+        }
+        return events
     }
 }

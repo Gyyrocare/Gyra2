@@ -47,8 +47,9 @@ struct WorkshopView: View {
                 VStack(alignment: .leading) { Text(L("ws.cells")).font(.headline); Text(L("ws.cellsB")).font(.subheadline).foregroundStyle(Theme.fg2) }
                 Spacer()
                 Stepper("\(app.settings.workshop.manualCells ?? app.wheel.cells)S", value: Binding(get: { app.settings.workshop.manualCells ?? app.wheel.cells },
-                                                                                                 set: { app.settings.workshop.manualCells = $0; app.wheel.cells = $0 }),
-                        in: 16...60, step: 2).fixedSize()
+                                                                                                 set: { app.setWorkshopCells($0) }),
+                        in: 13...60, step: 1).fixedSize()
+                if app.settings.workshop.manualCells != nil { Button("Auto") { app.setWorkshopCells(nil) } }
             }
             .padding(16).pane()
 

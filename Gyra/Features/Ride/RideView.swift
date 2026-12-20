@@ -40,10 +40,10 @@ struct RideView: View {
                     // Autonomie suivie : pourcentage prévu à l’arrivée.
                     let v = app.rangeArrival ?? p.arrivalPercent
                     HStack(spacing: 10) {
-                        Image(systemName: "flag.checkered").foregroundStyle(v >= 10 ? Theme.ok : Theme.warn)
+                        Image(systemName: "flag.checkered").foregroundStyle(v >= p.warningPercent ? Theme.ok : Theme.warn)
                         VStack(alignment: .leading, spacing: 1) {
                             Text(L("rg.banner", ["n": p.name, "p": nf(max(0, v))])).font(.subheadline.weight(.semibold))
-                            if v < 10, let c = p.charger { Text(L("rg.charge", ["n": c.name])).font(.caption).foregroundStyle(Theme.warn) }
+                            if v < p.warningPercent, let c = p.charger { Text(L("rg.charge", ["n": c.name])).font(.caption).foregroundStyle(Theme.warn) }
                         }
                         Spacer()
                         Button { app.stopRangeWatch() } label: { Image(systemName: "xmark.circle.fill").foregroundStyle(Theme.fg3) }
@@ -53,8 +53,9 @@ struct RideView: View {
                 }
                 if app.isConnected {
                     if !app.wheel.physicalConnection || (app.wheel.hasSample && !app.wheel.stale) {
-                        if t.isCharging { ChargeCard() }
+                        if t.isCharging && app.rangeConfigured { ChargeCard() }
                         statsGrid(t)
+                        RideEnergyPanel()
                     }
                 } else {
                     connectCard
@@ -197,18 +198,17 @@ struct RideView: View {
     }
 
     private func statsGrid(_ t: Telemetry) -> some View {
-        let w = app.currentWheel
         let currentKnown = t.hasCurrent(app.wheel.profile)
         let prefix = t.currentEstimated ? "≈ " : ""
         let order = DashboardEditor.order(fields)
         return LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 0), count: 3), spacing: 2) {
             ForEach(order, id: \.self) { field in
                 switch field {
-                case 0: StatCell(label: L("st.battery"), value: t.reportedBatteryPercent.map { String($0) } ?? ("≈ " + nf(app.truePercent)), unit: "%", sub: "\(L("st.voltPct")) \(nf(w.voltagePercent(t.voltage))) %", meter: app.truePercent / 100, meterColor: Theme.battery(app.truePercent))
-                case 1: StatCell(label: L("st.range"), value: "≈ " + nf(app.rangeKm), unit: "km",sub: app.homeEstimate)
+                case 0: StatCell(label: L("st.battery"), value: t.reportedBatteryPercent.map { String($0) } ?? (app.seriesConfirmed ? "≈ " + nf(app.truePercent) : "—"), unit: "%", sub: app.seriesConfirmed ? "\(nf(t.voltage, 1)) V" : "Série à vérifier", meter: app.truePercent / 100, meterColor: Theme.battery(app.truePercent))
+                case 1: StatCell(label: L("st.range"), value: app.rangeConfigured ? "≈ " + nf(app.rangeKm) : "—", unit: "km", sub: app.rangeConfigured ? app.homeEstimate : "Garage · vérifier S et Wh")
                 case 2: StatCell(label: L("st.temp"), value: nf(t.temperature), unit: "°C", sub: L("st.ctrl"))
                 case 3: StatCell(label: L("st.power"), value: currentKnown ? prefix + nf(t.power / 1000, 1) : "—", unit: "kW", sub: currentKnown ? prefix + "\(nf(t.current)) A" : "—")
-                case 4: StatCell(label: L("st.volt"), value: nf(t.voltage, 1), unit: "V", sub: "\(app.wheel.cells)S · \(nf(Double(app.wheel.cells) * 4.2, 1)) V")
+                case 4: StatCell(label: L("st.volt"), value: nf(t.voltage, 1), unit: "V", sub: !app.seriesConfirmed ? "Série à vérifier" : "\(app.wheel.cells)S · \(nf(Double(app.wheel.cells) * 4.2, 1)) V")
                 case 5: StatCell(label: L("st.trip"), value: app.recorder.isRecording ? nf(app.recorder.distanceKm, 1) : (t.tripReceived ? nf(t.tripDistance, 1) : "—"), unit: "km", sub: app.recorder.isRecording ? app.recorder.startDate.map { durationString(minutes: Date().timeIntervalSince($0) / 60) } ?? "—" : "—")
                 case 6: StatCell(label: "PWM", value: t.hasPWM(app.wheel.profile) ? (app.wheel.profile == .inMotionV1 ? "≈ " : "") + nf(t.pwm) : "—", unit: "%", sub: app.wheel.profile == .inMotionV1 ? "Estimation sans alerte" : "Seuil · \(nf(app.effectivePWMWarning)) %")
                 case 7: StatCell(label: "Énergie", value: currentKnown && t.speed > 3 ? nf(t.power / t.speed, 1) : "—", unit: "Wh/km", sub: "Instantanée")
@@ -994,5 +994,55 @@ struct WheelSetup: View {
             NavigationLink { ControlChecksView(device: id) } label: { Label(L("ridePlus.journal"), systemImage: "checklist") }.buttonStyle(.gyraSecondary)
             NavigationLink { ChargeLog(id: id) } label: { Label(L("ridePlus.charge"), systemImage: "bolt.batteryblock") }.buttonStyle(.gyraSecondary)
         }.navigationBarTitleDisplayMode(.inline)
+    }
+}
+
+private struct RideEnergyPanel: View {
+    @Environment(AppState.self) private var app
+    @AppStorage("ride.energyExpanded") private var expanded = false
+    var body: some View {
+        let e = app.rideEnergy
+        DisclosureGroup(isExpanded: $expanded) {
+            VStack(alignment: .leading, spacing: 12) {
+                HStack {
+                    KV(label: "En route", value: clock(e.rolling))
+                    KV(label: "À l’arrêt", value: clock(e.seconds - e.rolling))
+                    KV(label: "Moyenne", value: nf(e.average, 1), unit: " km/h")
+                }
+                HStack {
+                    KV(label: "Distance", value: nf(e.km, 2), unit: " km")
+                    KV(label: "Pointe", value: nf(e.maxSpeed, 1), unit: " km/h")
+                    KV(label: "Marge min.", value: e.minMargin.map { nf($0) } ?? "—", unit: " %")
+                }
+                if e.coveredKm > 0 {
+                    HStack {
+                        KV(label: "Consommés", value: nf(e.drawn, 1), unit: " Wh")
+                        KV(label: "Récupérés", value: nf(e.recovered, 1), unit: " Wh")
+                        KV(label: "Bilan net", value: nf(e.net, 1), unit: " Wh")
+                    }
+                    HStack {
+                        KV(label: "Pic électrique", value: nf(e.peak / 1000, 2), unit: " kW")
+                        KV(label: "Récupération", value: e.drawn > 0 ? nf(e.recovered / e.drawn * 100, 1) : "—", unit: " %")
+                    }
+                    Text("Coût net estimé · \(nf(max(0, e.net) * app.settings.electricityPrice / 1000, 3)) € hors pertes de charge").font(.caption)
+                    Text("\(e.estimated ? "Courant estimé" : "Courant mesuré") · \(nf(e.coverage)) % de la distance couverte")
+                        .font(.caption).foregroundStyle(Theme.fg2)
+                } else { Text("Énergie en attente de mesures en mouvement.").font(.caption) }
+                if app.telemetry.speed < 1 {
+                    Button("Remettre le bilan à zéro") { app.resetRideEnergy() }
+                }
+            }.padding(.top, 12)
+        } label: {
+            HStack {
+                Label("Session", systemImage: "bolt.circle")
+                Spacer()
+                Text(e.consumption.map { "≈ \(nf($0, 1)) Wh/km" } ?? "\(nf(e.km, 2)) km").monospacedDigit()
+            }
+        }.padding(16).pane()
+    }
+
+    private func clock(_ seconds: Double) -> String {
+        let n = Int(seconds)
+        return String(format: "%d:%02d:%02d", n / 3600, n / 60 % 60, n % 60)
     }
 }

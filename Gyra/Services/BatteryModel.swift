@@ -23,12 +23,21 @@ final class BatteryModel {
     private var whSinceKm: Double = 0
     private var restStart: Date?
 
-    func reset(capacityWh: Double) {
+    private(set) var hasObservedConsumption = false
+    private(set) var provisionalConsumption = false
+    private var reserve = 0.05
+    private var previousMeasured: Bool?
+
+    func reset(capacityWh: Double, seed: Double? = nil) {
+        energyLeftWh = 0
+        hasObservedConsumption = false
+        previousMeasured = nil
+        provisionalConsumption = false
         self.capacityWh = capacityWh
         truePercent = 0
         internalResistance = 0
         cellGapMV = 0
-        whPerKm = 20
+        whPerKm = seed.flatMap { (8...120).contains($0) ? $0 : nil } ?? 20
         lastSample = nil
         irSamples = []
         whSinceKm = 0
@@ -40,15 +49,18 @@ final class BatteryModel {
         lastKm = nil
     }
 
-    func ingest(_ t: Telemetry, wheel: KnownWheel) {
+    func ingest(_ t: Telemetry, wheel: KnownWheel, measured: Bool) {
         guard t.voltage > 0 else { return }
         let now = t.timestamp
-        let vPct = wheel.voltagePercent(t.voltage)
+        reserve = Double(min(30, max(0, wheel.rangeReserve ?? 5))) / 100
+        let vPct = t.reportedBatteryPercent.flatMap { (0...100).contains($0) ? Double($0) : nil } ?? wheel.voltagePercent(t.voltage)
         let dt = lastSample.map { now.timeIntervalSince($0.date) } ?? 0
 
-        if dt > 5 || dt < 0 {
+        if dt >= 2 || dt < 0 || previousMeasured != measured {
+            lastSample = nil
             restStart = nil; anchored = false; lastKm = nil; whSinceKm = 0
         }
+        previousMeasured = measured
         if !anchored, t.voltage > 0 {
             energyLeftWh = capacityWh * vPct / 100
             anchorVoltPercent = vPct
@@ -57,7 +69,10 @@ final class BatteryModel {
         }
 
         // Intégration de l’énergie (la charge fait remonter).
-        if dt > 0, dt < 2 {
+        if !measured {
+            let blend = 1 - exp(-max(0, dt) / 15)
+            energyLeftWh += (capacityWh * vPct / 100 - energyLeftWh) * blend
+        } else if lastSample != nil, dt > 0, dt < 2 {
             integratedKm += t.speed * dt / 3600
             let wh = t.power * dt / 3600
             energyLeftWh = max(0, min(capacityWh, energyLeftWh - wh))
@@ -66,7 +81,7 @@ final class BatteryModel {
         }
 
         // Au repos (courant faible pendant 30 s) : recalage doux sur la tension, et apprentissage de la capacité.
-        if abs(t.current) < 1.5, t.speed < 0.5 {
+        if measured, abs(t.current) < 1.5, t.speed < 0.5 {
             if restStart == nil { restStart = now }
             if let r = restStart, now.timeIntervalSince(r) > 30 {
                 let drop = anchorVoltPercent - vPct
@@ -83,7 +98,7 @@ final class BatteryModel {
         }
 
         // Résistance interne : ΔV / ΔI sur un changement rapide de courant.
-        if !t.currentEstimated, let last = lastSample, dt > 0, dt < 0.5 {
+        if measured, !t.currentEstimated, let last = lastSample, dt > 0, dt < 0.5 {
             let di = t.current - last.i, dv = last.v - t.voltage
             if di > 10, dv > 0 {
                 irSamples.append(dv / di * 1000)
@@ -100,16 +115,28 @@ final class BatteryModel {
         if let lastKm, odometer < lastKm { self.lastKm = nil; whSinceKm = 0 }
         if let lk = lastKm {
             if odometer - lk >= 0.25 {
-                if whSinceKm > 0 { consumption.append((odometer - lk, whSinceKm)) }
+                if measured, odometer - lk <= 1, whSinceKm > 0 { consumption.append((odometer - lk, whSinceKm)) }
                 if consumption.count > 20 { consumption.removeFirst() }
                 lastKm = odometer; whSinceKm = 0
                 let km = consumption.reduce(0) { $0 + $1.km }, wh = consumption.reduce(0) { $0 + $1.wh }
-                if km > 0.5 { whPerKm = max(8, min(60, wh / km)) }
+                if km >= 0.5 {
+                    whPerKm = max(8, min(120, wh / km))
+                    hasObservedConsumption = true
+                    provisionalConsumption = false
+                }
             }
         } else { lastKm = odometer }
 
         cellGapMV = t.maximumCellGap ?? 0
         truePercent = capacityWh > 0 ? energyLeftWh / capacityWh * 100 : vPct
+    }
+
+    /// Le courant calculé depuis le PWM sert seulement à la projection en cours.
+    func projectEstimatedCurrent(_ ride: RideEnergy) {
+        guard !hasObservedConsumption, ride.estimated, ride.coverage >= 90,
+              ride.coveredKm >= 0.5, ride.drawn > 0 else { return }
+        whPerKm = min(120, max(8, ride.drawn / ride.coveredKm))
+        provisionalConsumption = true
     }
 
     /// Autonomie restante, corrigée par le froid et la charge embarquée.
@@ -118,7 +145,7 @@ final class BatteryModel {
         if temperature < 5 { perKm *= 1.12 }
         perKm += extraKg * 0.35
         if rain { perKm *= 1.08 }
-        return max(0, energyLeftWh * 0.95 / perKm)
+        return max(0, (energyLeftWh - capacityWh * reserve) / perKm)
     }
 
     /// Pourcentage à l’arrivée pour une distance donnée, et vitesse économe conseillée.

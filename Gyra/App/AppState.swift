@@ -54,6 +54,11 @@ final class AppState: GyraIntentHandling {
     let limiter = SpeedLimiter()
     let zones = ZoneService()
     let battery = BatteryModel()
+    private(set) var rideEnergy = RideEnergy()
+    func resetRideEnergy() {
+        rideEnergy = RideEnergy()
+        lastSpokenKm = 0
+    }
     let recorder = TripRecorder()
     let fall = FallDetector()
     let emergency = EmergencyService()
@@ -232,8 +237,8 @@ final class AppState: GyraIntentHandling {
         voice.enabled = settings.voiceOn
         roadInfo.start()
         sound.setEngine(on: settings.engineSound, style: settings.engineStyle)
-        battery.reset(capacityWh: currentWheel.capacityWh)
-        applyCells(ask: false)
+        battery.reset(capacityWh: currentWheel.capacityWh, seed: currentWheel.learnedWhPerKm)
+        applyCells()
         wheel.start(demo: settings.demoMode)
         if settings.fallDetection { fall.start() }
         if !settings.onboardingDone { overlay = .onboarding }
@@ -262,7 +267,10 @@ final class AppState: GyraIntentHandling {
     }
 
     private func wire() {
-        wheel.onMetadata = { [weak self] t in self?.telemetry = t }
+        wheel.onMetadata = { [weak self] t in
+            self?.telemetry = t
+            self?.identifyPack(t)
+        }
         wheel.onTelemetry = { [weak self] t in self?.ingest(t) }
         wheel.onConnected = { [weak self] d, brand in self?.connected(d, brand: brand) }
         wheel.onDisconnected = { [weak self] in self?.disconnected() }
@@ -339,11 +347,26 @@ final class AppState: GyraIntentHandling {
 
     // MARK: Télémétrie (10 Hz)
 
+    private func identifyPack(_ t: Telemetry) {
+        let model = wheel.legacySettings?.model ?? t.controllerModel ?? (wheel.p6Settings != nil ? "P6" : nil)
+        if let model, model != lastPackIdentity, wheel.deviceID == currentWheel.id, !settings.demoMode {
+            lastPackIdentity = model
+            if let pack = BatteryProfile.find(currentWheel.brand, model) {
+                installPack(pack)
+            }
+        }
+    }
+
     private func ingest(_ t: Telemetry) {
         telemetry = t
-        let w = currentWheel
+        identifyPack(t)
+        var w = currentWheel
+        w.cells = wheel.cells
+        rideEnergy.update(t, currentAvailable: t.hasCurrent(wheel.profile),
+                          marginAvailable: t.hasPWM(wheel.profile) && wheel.profile != .inMotionV1)
         location.tick(wheelSpeed: t.speed)
-        battery.ingest(t, wheel: w)
+        battery.ingest(t, wheel: w, measured: t.hasCurrent(wheel.profile) && !t.currentEstimated && rangeConfigured)
+        if t.currentEstimated && rangeConfigured { battery.projectEstimatedCurrent(rideEnergy) }
         if t.totalDistance > w.odometerKm + 1, wheel.state == .connected,
            let i = settings.knownWheels.firstIndex(where: { $0.id == w.id }) {
             settings.knownWheels[i].odometerKm = t.totalDistance
@@ -357,7 +380,7 @@ final class AppState: GyraIntentHandling {
                 sound.beep(frequency: 1250, duration: 0.6)
             }
         }
-        rangeKm = battery.rangeKm(temperature: weatherReport?.temperature ?? 15, extraKg: settings.carriedWeightKg, rain: rainSoon)
+        rangeKm = rangeConfigured ? battery.rangeKm(temperature: weatherReport?.temperature ?? 15, extraKg: settings.carriedWeightKg, rain: rainSoon) : 0
         helmetConnected = AVAudioSession.sharedInstance().currentRoute.outputs.contains { $0.portName.uppercased().contains("X1") }
 
         // Bridage
@@ -435,7 +458,10 @@ final class AppState: GyraIntentHandling {
     // MARK: Alarmes, annonces, bips
 
     var homeEstimate: String {
-        guard let home = settings.home, let fix = location.location, abs(fix.timestamp.timeIntervalSinceNow) < 30 else { return "Autonomie estimée" }
+        guard let home = settings.home, let fix = location.location, abs(fix.timestamp.timeIntervalSinceNow) < 30 else {
+            let origin = battery.provisionalConsumption ? "estimé" : (battery.hasObservedConsumption ? "trajet" : (currentWheel.learnedWhPerKm == nil ? "initial" : "historique"))
+            return "\(nf(battery.whPerKm, 1)) Wh/km · \(origin)"
+        }
         let km = fix.distance(from: CLLocation(latitude: home.lat, longitude: home.lon)) * 0.0013
         return "Retour ≈ \(nf(km, 1)) km"
     }
@@ -499,7 +525,28 @@ final class AppState: GyraIntentHandling {
         if settings.voiceOn { voice.say(title, speed: telemetry.speed, urgent: true) }
     }
 
+    @ObservationIgnored private var advisories = RideAdvisories()
+
+    func setRideLimits(_ limits: RideLimits) {
+        guard let i = settings.knownWheels.firstIndex(where: { $0.id == currentWheel.id }) else { return }
+        settings.knownWheels[i].rideLimits = limits
+        advisories = RideAdvisories()
+    }
+
     private func alarms(_ t: Telemetry) {
+        if let limits = currentWheel.rideLimits {
+            let measured = t.hasCurrent(wheel.profile) && !t.currentEstimated
+            let pct: Double? = (seriesConfirmed && t.voltage > 0) || t.reportedBatteryPercent != nil ? truePercent : nil
+            let events = advisories.update(limits, at: t.timestamp, percent: pct, speed: t.speed,
+                                           amps: measured ? t.current : nil)
+            for event in events {
+                switch event {
+                case .low: announceThreshold("Batterie faible · \(nf(truePercent)) %", "Seuil Gyra de \(limits.lowPercent) %")
+                case .speed: announceThreshold("Vitesse sur batterie faible", "Seuil Gyra de \(limits.lowSpeed) km/h")
+                case .current: announceThreshold("Courant prolongé", "Au moins \(limits.sustainedAmps) A pendant \(limits.duration) s")
+                }
+            }
+        }
         if speedWarning.crossed(speed: displaySpeed, threshold: effectiveSpeedWarning) {
             let title = "Alerte vitesse · \(nf(displaySpeed)) km/h"
             let detail = "Seuil Gyra de \(nf(effectiveSpeedWarning)) km/h atteint."
@@ -520,7 +567,7 @@ final class AppState: GyraIntentHandling {
             let label = t.currentEstimated ? "Courant estimé" : "Courant"
             announceThreshold("\(label) · \(nf(current)) A", "Seuil réglé à \(nf(amps)) A")
         } else if current < amps - 5 { warnedAmps = false }
-        if t.isCharging && !t.currentEstimated && t.hasCurrent(wheel.profile) {
+        if rangeConfigured && t.isCharging && !t.currentEstimated && t.hasCurrent(wheel.profile) {
             if chargeStart == nil { chargeStart = t.timestamp }
             let remaining = max(0, settings.chargeTarget - truePercent)
             chargeETA = remaining > 0 && t.power < -10 ? remaining / 100 * battery.capacityWh / abs(t.power) * 3600 : nil
@@ -548,20 +595,29 @@ final class AppState: GyraIntentHandling {
         }
         if pwmAvailable, margin >= 100 - pwmLimit + 15 { warnedPWM = false }
 
-        // Annonce chaque km
-        let km = Int(t.tripDistance)
+        let km = Int(rideEnergy.km)
         if settings.voiceOn, km > lastSpokenKm {
             lastSpokenKm = km
+            let prefs = UserDefaults.standard
+            let interval = max(1, prefs.integer(forKey: "ride.voiceInterval"))
             var parts: [String] = []
             if settings.voiceSpeed { parts.append(L("say.speed", ["v": nf(t.speed)])) }
-            if settings.voiceBattery { parts.append(L("say.bat", ["v": nf(truePercent)])) }
-            voice.say(parts.joined(separator: ". "), speed: t.speed)
+            if settings.voiceBattery, seriesConfirmed || t.reportedBatteryPercent != nil { parts.append(L("say.bat", ["v": nf(truePercent)])) }
+            if prefs.bool(forKey: "ride.voiceDistance") { parts.append("\(km) kilomètres parcourus") }
+            if prefs.bool(forKey: "ride.voiceAverage") { parts.append("Moyenne en mouvement, \(nf(rideEnergy.average, 1)) kilomètres heure") }
+            if prefs.bool(forKey: "ride.voiceEnergy"), let avg = rideEnergy.consumption, rideEnergy.coverage >= 90 {
+                parts.append("Environ \(nf(avg, 1)) wattheures par kilomètre")
+            }
+            if prefs.bool(forKey: "ride.voiceRange"), rangeConfigured {
+                parts.append("Autonomie estimée, \(nf(rangeKm)) kilomètres")
+            }
+            if km % interval == 0, !parts.isEmpty { voice.say(parts.joined(separator: ". "), speed: t.speed) }
         }
 
         // « Tu ne pourras pas rentrer »
         if let home = settings.home, let loc = location.location, isRiding {
             let km = loc.distance(from: CLLocation(latitude: home.lat, longitude: home.lon)) / 1000 * 1.3
-            if km > rangeKm, !warnedHome {
+            if rangeConfigured, km > rangeKm, !warnedHome {
                 warnedHome = true
                 toast(.crit, "battery.25percent", L("lb.t"), L("lb.b"))
                 voice.say(L("lb.t"), speed: t.speed, urgent: true)
@@ -637,29 +693,107 @@ final class AppState: GyraIntentHandling {
             return
         }
         settings.currentWheelID = id
+        battery.reset(capacityWh: currentWheel.capacityWh, seed: currentWheel.learnedWhPerKm)
+        applyCells()
+    }
+
+    @ObservationIgnored private var lastPackIdentity: String?
+
+    var seriesConfirmed: Bool {
+        let w = currentWheel
+        guard settings.demoMode || settings.workshop.manualCells != nil || w.seriesKnown else { return false }
+        let v = wheel.deviceID == w.id ? telemetry.voltage : 0
+        return w.brand == .gotway || v <= 0 || (2.5...4.35).contains(v / Double(wheel.cells))
+    }
+
+    var rangeConfigured: Bool {
+        seriesConfirmed && (settings.demoMode || (currentWheel.energyKnown &&
+            (currentWheel.capacityChosen == true || wheel.cells == currentWheel.cells)))
+    }
+
+    private func installPack(_ pack: BatteryProfile) {
+        guard let i = settings.knownWheels.firstIndex(where: { $0.id == currentWheel.id }) else { return }
+        var w = currentWheel
+        w.applyPack(pack)
+        guard w != currentWheel else { return }
+        settings.knownWheels[i] = w
+        applyCells()
+        battery.reset(capacityWh: w.capacityWh, seed: w.learnedWhPerKm)
+    }
+
+    private func applyCells() {
+        wheel.cells = settings.workshop.manualCells ?? currentWheel.cells
+    }
+
+    func setWorkshopCells(_ value: Int?) {
+        settings.workshop.manualCells = value
+        applyCells()
         battery.reset(capacityWh: currentWheel.capacityWh)
-        applyCells(ask: false)
     }
 
-    /// Tension choisie pour la roue actuelle (sinon détection automatique ; demandée une fois à la connexion).
-    private func applyCells(ask: Bool) {
-        if let m = settings.workshop.manualCells { wheel.cells = m; wheel.cellsLocked = true; return }
-        if currentWheel.cellsChosen == true { wheel.cells = currentWheel.cells; wheel.cellsLocked = true; return }
-        wheel.cellsLocked = false
-        let k = "gyra.bvAsked.\(currentWheel.id.uuidString)"
-        if ask, !settings.demoMode, !UserDefaults.standard.bool(forKey: k) { UserDefaults.standard.set(true, forKey: k); voltageAsk = true }
+    func chooseBatteryProfile(_ profile: BatteryProfile) {
+        guard profile.brand == currentWheel.brand,
+              let i = settings.knownWheels.firstIndex(where: { $0.id == currentWheel.id }) else { return }
+        var w = currentWheel
+        w.cells = profile.series
+        w.cellsChosen = true
+        if let wh = profile.wh {
+            w.capacityWh = wh
+            w.capacityChosen = true
+        } else {
+            w.capacityChosen = false
+            w.capacityWh = 2400
+        }
+        w.manualPackName = profile.model
+        w.packChangedAt = .now
+        w.learnedWhPerKm = nil
+        settings.knownWheels[i] = w
+        settings.workshop.manualCells = nil
+        applyCells()
+        battery.reset(capacityWh: w.capacityWh)
     }
 
-    /// cells = nil : détection automatique.
+    func setComparison(empty: Int, full: Int) {
+        guard (300...370).contains(empty), (390...420).contains(full),
+              let i = settings.knownWheels.firstIndex(where: { $0.id == currentWheel.id }) else { return }
+        settings.knownWheels[i].gaugeEmptyCV = empty
+        settings.knownWheels[i].gaugeFullCV = full
+    }
+
+    func setReserve(_ percent: Int) {
+        guard let i = settings.knownWheels.firstIndex(where: { $0.id == currentWheel.id }) else { return }
+        settings.knownWheels[i].rangeReserve = min(30, max(0, percent))
+    }
+
+    func useCatalogCapacity() {
+        guard let pack = currentWheel.detectedPack, pack.wh != nil,
+              let i = settings.knownWheels.firstIndex(where: { $0.id == currentWheel.id }) else { return }
+        settings.knownWheels[i].capacityChosen = false
+        settings.knownWheels[i].manualPackName = nil
+        installPack(pack)
+    }
+
     func setCells(_ cells: Int?) {
         voltageAsk = false
         guard let i = settings.knownWheels.firstIndex(where: { $0.id == currentWheel.id }) else { return }
-        settings.knownWheels[i].cellsChosen = cells != nil
-        wheel.cellsLocked = cells != nil
+        var w = currentWheel
+        if cells == nil, w.manualPackName != nil {
+            w.capacityChosen = false
+            w.capacityWh = 2400
+        }
+        w.manualPackName = nil
+        w.cellsChosen = cells != nil
+        if let cells, cells != w.cells {
+            w.cells = cells
+            w.learnedWhPerKm = nil
+            w.packChangedAt = .now
+        }
+        if let pack = w.detectedPack ?? BatteryProfile.find(w.brand, w.name) { w.applyPack(pack) }
+        settings.knownWheels[i] = w
+        settings.workshop.manualCells = nil
+        applyCells()
+        battery.reset(capacityWh: w.capacityWh, seed: w.learnedWhPerKm)
         guard let cells else { return }
-        settings.knownWheels[i].cells = cells
-        wheel.cells = cells
-        battery.reset(capacityWh: currentWheel.capacityWh)
         toast(.ok, "battery.100percent", L("bv.saved", ["v": nf(Double(cells) * 4.2, 1), "c": cells]))
     }
 
@@ -755,7 +889,8 @@ final class AppState: GyraIntentHandling {
         lostAt = nil
         fall.reset()
         lastTelemetry = nil
-        lastSpokenKm = 0
+        resetRideEnergy()
+        advisories = RideAdvisories()
         warnedHome = false
         if let i = settings.knownWheels.firstIndex(where: { $0.id == d.id }) {
             settings.knownWheels[i].lastSeen = .now
@@ -766,7 +901,7 @@ final class AppState: GyraIntentHandling {
             let guess = WheelCatalog.guess(name: d.name)
             // Roue retrouvée dans une sauvegarde (nouveau téléphone) : on reprend son nom et sa capacité.
             let restored = (SharedStore.defaults.dictionary(forKey: "gyra.restoredWheels") as? [String: [String: Any]])?[d.name]
-            let w = KnownWheel(id: d.id, name: d.name, brand: brand, model: restored?["model"] as? String ?? guess.model, cells: wheel.cells,
+            let w = KnownWheel(id: d.id, name: d.name, brand: brand, model: restored?["model"] as? String ?? guess.model, cells: BatteryProfile.find(brand, d.name)?.series ?? 36,
                                capacityWh: restored?["capacityWh"] as? Double ?? 2400,
                                serial: d.name, odometerKm: 0, lastBattery: 0, lastSeen: .now, kmhPerVolt: 0.6)
             settings.knownWheels.append(w)
@@ -775,12 +910,17 @@ final class AppState: GyraIntentHandling {
         if let saved = currentWheel.lastProfile, let preset = RideProfile(rawValue: saved) {
             settings.profile = preset
         } else { settings.profile = .city }
+        lastPackIdentity = nil
+        if !settings.demoMode, currentWheel.detectedPack == nil,
+           let pack = BatteryProfile.find(brand, d.name) ?? (brand == .inmotion && WheelManualAction.matches(d.name) ? BatteryProfile.find(brand, "P6") : nil) {
+            installPack(pack)
+        }
         let nominal = currentWheel.capacityWh
-        let learned = currentWheel.batteryHistory?.last?.capacityWh ?? nominal
-        battery.reset(capacityWh: learned > nominal * 0.6 && learned < nominal * 1.4 ? learned : nominal)
+        let learned = currentWheel.batteryHistory?.last.flatMap { $0.date >= (currentWheel.packChangedAt ?? .distantPast) ? $0.capacityWh : nil } ?? nominal
+        battery.reset(capacityWh: learned > nominal * 0.6 && learned < nominal * 1.4 ? learned : nominal, seed: currentWheel.learnedWhPerKm)
         truePercent = 0
         rangeKm = 0
-        applyCells(ask: true)
+        applyCells()
         toast(.ok, "dot.radiowaves.left.and.right", L("wh.connectedT", ["m": currentWheel.model]),
               L("wh.connectedB", ["p": brand.protocolName, "c": wheel.cells]))
         if !isLocked, personalLimit == nil, !settings.demoMode,
@@ -792,6 +932,10 @@ final class AppState: GyraIntentHandling {
     }
 
     private func disconnected() {
+        if rangeConfigured, battery.hasObservedConsumption,
+           let i = settings.knownWheels.firstIndex(where: { $0.id == currentWheel.id }) {
+            settings.knownWheels[i].learnedWhPerKm = battery.whPerKm
+        }
         monitor.finish()
         fall.reset()
         if monitor.armed != nil {
@@ -945,6 +1089,9 @@ final class AppState: GyraIntentHandling {
     /// Capacité saisie par le propriétaire (Wh) : sert au vrai pourcentage, à l’autonomie et à la santé.
     func setCapacity(_ wh: Double) {
         guard wh >= 100, wh <= 20_000, let i = settings.knownWheels.firstIndex(where: { $0.id == currentWheel.id }) else { return }
+        settings.knownWheels[i].capacityChosen = true
+        settings.knownWheels[i].manualPackName = nil
+        settings.knownWheels[i].packChangedAt = .now
         settings.knownWheels[i].capacityWh = wh
         battery.reset(capacityWh: wh)
         toast(.ok, "battery.100percent", L("bat.capSaved", ["v": nf(wh)]))
@@ -1392,14 +1539,14 @@ final class AppState: GyraIntentHandling {
                         self.stopRangeWatch(); return
                     }
                     let pct = self.isConnected ? self.truePercent : p.startPercent
-                    let arrival = pct - left * p.routeFactor * p.whPerKm / max(500, self.battery.capacityWh) * 100
+                    let arrival = pct - left * p.routeFactor * p.whPerKm / max(1, self.battery.capacityWh) * 100
                     self.rangeArrival = arrival
                     // Annonce au départ, puis à chaque palier de 10 %.
                     let bucket = Int((arrival / 10).rounded(.down))
                     if bucket != self.rangeSaid {
                         self.rangeSaid = bucket
                         let msg = arrival > 0 ? L("rg.say", ["p": nf(max(0, arrival))]) : L("rg.sayShort")
-                        self.voice.say(msg + (arrival < 10 ? " " + (p.charger.map { L("rg.sayCharge", ["n": $0.name]) } ?? "") : ""),
+                        self.voice.say(msg + (arrival < p.warningPercent ? " " + (p.charger.map { L("rg.sayCharge", ["n": $0.name]) } ?? "") : ""),
                                        speed: self.telemetry.speed)
                     }
                 }
@@ -1464,7 +1611,7 @@ final class AppState: GyraIntentHandling {
         if telemetry.totalDistance > settings.knownWheels[i].odometerKm {
             settings.knownWheels[i].odometerKm = telemetry.totalDistance
         }
-        guard battery.internalResistance > 0, battery.whPerKm > 0 else { return }
+        guard rangeConfigured, battery.internalResistance > 0, battery.whPerKm > 0 else { return }
         var history = settings.knownWheels[i].batteryHistory ?? []
         if let last = history.last, Date().timeIntervalSince(last.date) < 7 * 86400 { return }
         history.append(PackSnapshot(date: .now, internalResistance: battery.internalResistance,

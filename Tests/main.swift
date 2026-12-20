@@ -806,3 +806,73 @@ for (label, active) in [("avant", false), ("apres", true)] {
     check(reading.legacy?.headlight == active && reading.legacy?.leds == active &&
           reading.legacy?.volume == (active ? 65 : 60), "V8 offline switches and volume " + label)
 }
+
+do {
+    for profile in BatteryProfile.catalog {
+        check(BatteryProfile.find(profile.brand, profile.model)?.series == profile.series &&
+              WheelCatalog.packs.contains(profile.series), "Battery catalog " + profile.model)
+    }
+    check(BatteryProfile.find(.inmotion, "INMOTION V8-1234")?.wh == 480, "V8 original")
+    check(BatteryProfile.find(.inmotion, "V8S")?.wh == 728, "V8S capacity")
+    check(BatteryProfile.find(.inmotion, "V12S")?.series == 20 &&
+          BatteryProfile.find(.inmotion, "V12 HT")?.series == 24, "V12 variants")
+    check(BatteryProfile.find(.inmotion, "P6-1234")?.series == 56 &&
+          BatteryProfile.find(.inmotion, "P60") == nil, "P6 exact")
+    check(BatteryProfile.find(.kingsong, "KS-F22P")?.series == 42 &&
+          BatteryProfile.find(.kingsong, "KS-F22")?.series == 37, "KingSong variants")
+    check(BatteryProfile.find(.leaperkim, "Veteran Sherman L")?.series == 36 &&
+          BatteryProfile.find(.leaperkim, "Sherman S")?.series == 24, "Sherman variants")
+    check(BatteryProfile.find(.kingsong, "KS-S18")?.wh == nil, "multi-capacity")
+    check(BatteryProfile.find(.nosfet, "V8") == nil && BatteryProfile.find(.inmotion, "V8 Plus") == nil, "no ambiguous fallback")
+    var stored = wheelA
+    stored.model = "Ma roue"
+    stored.cellsChosen = false
+    stored.applyPack(BatteryProfile.find(.nosfet, "NF-Aero")!)
+    check(stored.model == "Ma roue" && stored.capacityWh == 1110 && stored.cells == 30, "migrate legacy default")
+    stored.cellsChosen = true
+    stored.capacityChosen = true
+    stored.capacityWh = 2400
+    stored.applyPack(BatteryProfile.find(.nosfet, "Apex")!)
+    check(stored.cells == 30 && stored.capacityWh == 2400, "explicit overrides")
+    let restored = try JSONDecoder().decode(KnownWheel.self, from: JSONEncoder().encode(stored))
+    check(restored.capacityChosen == true && restored.batteryModelID == "Apex", "pack persistence")
+}
+do {
+    var energy = RideEnergy()
+    var t = Telemetry()
+    t.speed = 36
+    t.voltage = 100
+    t.current = 10
+    for _ in 0...10 {
+        energy.update(t, currentAvailable: true, marginAvailable: false)
+        t.timestamp.addTimeInterval(1)
+    }
+    check(abs(energy.km - 0.1) < 0.00001 && abs(energy.average - 36) < 0.00001, "session distance")
+    t.current = -5
+    energy.update(t, currentAvailable: true, marginAvailable: false)
+    let before = energy.recovered
+    t.speed = 0
+    t.timestamp.addTimeInterval(1)
+    energy.update(t, currentAvailable: true, marginAvailable: false)
+    check(abs(before - 500.0 / 3600) < 0.00001 && energy.recovered == before, "regen excludes charging")
+    t.speed = 36
+    t.timestamp.addTimeInterval(10)
+    energy.update(t, currentAvailable: true, marginAvailable: false)
+    check(energy.rolling == 11, "no integration across gaps")
+    var warnings = RideAdvisories()
+    let config = RideLimits(lowPercent: 20, lowSpeed: 15, sustainedAmps: 25, duration: 5)
+    func feedAdvisory(_ second: Double, _ amps: Double?) -> [RideAdvisories.Event] {
+        warnings.update(config, at: Date(timeIntervalSince1970: second), percent: 18, speed: 20, amps: amps)
+    }
+    for i in 0..<5 { check(feedAdvisory(Double(i), 30).isEmpty, "no premature alerts") }
+    check(feedAdvisory(5, 30).count == 3 && feedAdvisory(6, 30).isEmpty, "three alerts without repeat")
+    check(feedAdvisory(7, nil).isEmpty && feedAdvisory(20, 30).isEmpty, "missing samples restart duration")
+}
+
+do {
+    var gauge = wheelA
+    gauge.gaugeEmptyCV = 330
+    gauge.gaugeFullCV = 420
+    check(gauge.comparisonPercent(voltage: 75, series: 20) == 50, "comparison at midpoint")
+    check(gauge.comparisonPercent(voltage: 75, series: 0) == nil, "no comparison without series")
+}

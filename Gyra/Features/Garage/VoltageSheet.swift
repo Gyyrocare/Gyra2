@@ -2,7 +2,7 @@ import SwiftUI
 
 /// Packs courants des roues électriques : cellules → tension pleine charge (4,2 V par cellule).
 enum WheelPacks {
-    static let all = [16, 20, 24, 30, 32, 36, 40, 42]
+    static let all = WheelCatalog.packs
     static func label(_ c: Int) -> String { "\(nf(Double(c) * 4.2, c * 42 % 10 == 0 ? 0 : 1)) V · \(c)S" }
 }
 
@@ -16,7 +16,34 @@ struct VoltageSheet: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 14) {
                 Label(L("bv.title"), systemImage: "battery.100percent.bolt").font(.title3.bold())
-                Text(L("bv.body")).font(.subheadline).foregroundStyle(Theme.fg2)
+                if let pack = app.currentWheel.detectedPack {
+                    Text("\(pack.model) · \(WheelPacks.label(pack.series))").foregroundStyle(Theme.cyan)
+                    if let wh = pack.wh, app.currentWheel.capacityChosen == true, pack.series == app.wheel.cells {
+                        Button("Reprendre la capacité de série · \(nf(wh)) Wh") { app.useCatalogCapacity() }
+                    }
+                } else {
+                    Text("Modèle non identifié. Vérifie la tension de pleine charge et les Wh sur la fiche de ta roue.")
+                }
+                let profiles = BatteryProfile.catalog.filter { $0.brand == app.currentWheel.brand }
+                if !profiles.isEmpty {
+                    Menu {
+                        ForEach(profiles, id: \.model) { profile in
+                            let capacity = profile.wh.map { "\(nf($0)) Wh" } ?? "Wh à saisir"
+                            Button("\(profile.model) · \(profile.series)S · \(capacity)") {
+                                app.chooseBatteryProfile(profile)
+                                dismiss()
+                            }
+                        }
+                    } label: { Label("Choisir un profil batterie", systemImage: "list.bullet") }
+                    Text("Ce choix remplace la série et la capacité manuelles. Pour une batterie modifiée, saisis tes Wh après le choix du modèle.")
+                        .font(.footnote).foregroundStyle(Theme.fg2)
+                }
+                Stepper("Réserve d’autonomie · \(app.currentWheel.rangeReserve ?? 5) %",
+                        value: Binding(get: { app.currentWheel.rangeReserve ?? 5 }, set: { app.setReserve($0) }),
+                        in: 0...30, step: 5)
+                Text("Marge déduite des kilomètres affichés. Aucun réglage envoyé à la roue. Choisir une tension ici désactive la priorité Atelier.")
+                    .font(.footnote).foregroundStyle(Theme.fg2)
+                VoltageComparison()
                 LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible())], spacing: 10) {
                     ForEach(WheelPacks.all, id: \.self) { c in
                         Button { app.setCells(c); dismiss() } label: {
@@ -45,7 +72,9 @@ struct VoltageRow: View {
         HStack {
             VStack(alignment: .leading, spacing: 2) {
                 Text(L("bv.row")).font(.headline)
-                Text(w.cellsChosen == true ? WheelPacks.label(w.cells) : WheelPacks.label(app.wheel.cells) + " · " + L("bv.autoTag"))
+                Text(app.seriesConfirmed ? WheelPacks.label(app.wheel.cells) : "Série à vérifier")
+                Text(app.settings.workshop.manualCells != nil ? "Atelier" : (w.cellsChosen == true ? (w.manualPackName ?? "Manuel") : (w.batteryModelID ?? "En attente du modèle")))
+                Text(app.rangeConfigured ? "\(nf(w.capacityWh)) Wh · \(w.capacityChosen == true ? "manuel" : "nominal")" : "Vérifier la capacité en Wh")
                     .font(.subheadline).foregroundStyle(Theme.fg2)
             }
             Spacer()
@@ -53,5 +82,36 @@ struct VoltageRow: View {
         }
         .padding(16).pane()
         .sheet(isPresented: $open) { VoltageSheet().presentationDetents([.medium, .large]) }
+    }
+}
+
+private struct VoltageComparison: View {
+    @Environment(AppState.self) private var app
+
+    var body: some View {
+        let w = app.currentWheel
+        let low = w.gaugeEmptyCV ?? 330
+        let high = w.gaugeFullCV ?? 420
+        let n = app.wheel.cells
+        DisclosureGroup("Comparer les jauges") {
+            VStack(alignment: .leading, spacing: 10) {
+                if app.isConnected, app.seriesConfirmed, !app.wheel.stale,
+                   let pct = w.comparisonPercent(voltage: app.telemetry.voltage, series: n) {
+                    Text("Gyra ≈ \(nf(app.truePercent)) % · Tension ≈ \(nf(pct)) %")
+                    if let reported = app.telemetry.reportedBatteryPercent {
+                        Text("Contrôleur · \(reported) %")
+                    }
+                }
+                Stepper("0 % · \(nf(Double(low * n) / 100, 1)) V",
+                        value: Binding(get: { low }, set: { app.setComparison(empty: $0, full: high) }),
+                        in: 300...370, step: 5)
+                Stepper("100 % · \(nf(Double(high * n) / 100, 1)) V",
+                        value: Binding(get: { high }, set: { app.setComparison(empty: low, full: $0) }),
+                        in: 390...420, step: 5)
+                Button("Réinitialiser la comparaison") { app.setComparison(empty: 330, full: 420) }
+                Text("Lecture comparative uniquement. La tension varie sous charge. Ces repères ne changent ni les alertes, ni l’autonomie, ni la charge.")
+                    .font(.footnote).foregroundStyle(Theme.fg2)
+            }.padding(.top, 8)
+        }
     }
 }

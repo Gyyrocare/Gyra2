@@ -181,7 +181,7 @@ struct WheelArt: View {
 
 struct BatteryHealthView: View {
     @Environment(AppState.self) private var app
-    private var points: [PackSnapshot] { app.currentWheel.batteryHistory ?? [] }
+    private var points: [PackSnapshot] { (app.currentWheel.batteryHistory ?? []).filter { $0.date >= (app.currentWheel.packChangedAt ?? .distantPast) } }
     var body: some View {
         ScreenScroll {
             LargeTitle(title: L("bat.health"), subtitle: L("bat.lead"))
@@ -222,12 +222,13 @@ struct BatteryHealthView: View {
             }
             .padding(16).pane()
             HStack {
-                KV(label: L("bat.cap"), value: nf(app.battery.capacityWh), unit: " Wh")
-                KV(label: L("bat.declared"), value: nf(app.currentWheel.capacityWh), unit: " Wh")
+                KV(label: L("bat.cap"), value: app.rangeConfigured ? nf(app.battery.capacityWh) : "—", unit: " Wh")
+                KV(label: L("bat.declared"), value: app.currentWheel.energyKnown ? nf(app.currentWheel.capacityWh) : "—", unit: " Wh")
                 KV(label: "Wh/km", value: nf(app.battery.whPerKm, 1))
             }
             .padding(16).pane()
             VoltageRow()
+            RideLimitEditor()
             CapacityEditor()
             infoCard(icon: "battery.100percent.bolt", tone: .cyan, title: L("bat.true"), body: L("bat.trueB"))
             GroupedList {
@@ -351,7 +352,7 @@ struct ChargeView: View {
 
 struct WearView: View {
     @Environment(AppState.self) private var app
-    private var points: [PackSnapshot] { app.currentWheel.batteryHistory ?? [] }
+    private var points: [PackSnapshot] { (app.currentWheel.batteryHistory ?? []).filter { $0.date >= (app.currentWheel.packChangedAt ?? .distantPast) } }
     var body: some View {
         let ref = points.first?.whPerKmAt20 ?? 0
         let now = points.last?.whPerKmAt20 ?? ref
@@ -463,6 +464,7 @@ struct CapacityEditor: View {
     private var nominalV: Double { Double(app.wheel.cells) * 3.6 }
     private var wh: Double? {
         guard let v = Double(value.replacingOccurrences(of: ",", with: ".")), v > 0 else { return nil }
+        guard !inAh || app.seriesConfirmed else { return nil }
         return inAh ? v * nominalV : v
     }
 
@@ -478,6 +480,7 @@ struct CapacityEditor: View {
                 Picker("", selection: $inAh) { Text("Wh").tag(false); Text("Ah").tag(true) }
                     .pickerStyle(.segmented).frame(width: 110)
             }
+            if inAh, !app.seriesConfirmed { Text("Sélectionne la série avant de convertir les Ah.").foregroundStyle(Theme.warn) }
             if inAh, let wh {
                 Text(L("bat.capConv", ["v": nf(nominalV, 1), "w": nf(wh)])).font(.caption).foregroundStyle(Theme.fg3)
             }
@@ -488,5 +491,37 @@ struct CapacityEditor: View {
             .disabled(wh.map { $0 < 100 || $0 > 20_000 } ?? true)
         }
         .padding(16).pane()
+    }
+}
+
+private struct RideLimitEditor: View {
+    @Environment(AppState.self) private var app
+
+    private func value(_ key: WritableKeyPath<RideLimits, Int>) -> Binding<Int> {
+        Binding(get: { (app.currentWheel.rideLimits ?? RideLimits())[keyPath: key] },
+                set: { newValue in
+            var limits = app.currentWheel.rideLimits ?? RideLimits()
+            limits[keyPath: key] = newValue
+            app.setRideLimits(limits)
+        })
+    }
+
+    var body: some View {
+        let limits = app.currentWheel.rideLimits ?? RideLimits()
+        DisclosureGroup("Alertes de conduite · \(app.currentWheel.model)") {
+            VStack(alignment: .leading, spacing: 12) {
+                Text("0 désactive le seuil. Ces alertes Gyra ne modifient pas la roue.").font(.footnote)
+                Stepper("Batterie faible · \(limits.lowPercent) %", value: value(\.lowPercent), in: 0...60, step: 5)
+                if limits.lowPercent > 0 {
+                    Stepper("Vitesse à ce niveau · \(limits.lowSpeed) km/h", value: value(\.lowSpeed), in: 0...70, step: 5)
+                    Text("Après 5 secondes sous le seuil en roulant.").font(.caption)
+                }
+                Stepper("Courant prolongé · \(limits.sustainedAmps) A", value: value(\.sustainedAmps), in: 0...120, step: 5)
+                if limits.sustainedAmps > 0 {
+                    Stepper("Pendant \(limits.duration) s", value: value(\.duration), in: 2...30)
+                    Text("Courant de décharge mesuré uniquement, hors freinage.").font(.caption)
+                }
+            }.padding(.top, 12)
+        }.padding(16).pane()
     }
 }

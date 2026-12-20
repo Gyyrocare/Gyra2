@@ -256,6 +256,7 @@ struct SettingsView: View {
                 ToggleRow(icon: "bell.fill", tone: .warn, title: L("set.beeps"), subtitle: L("set.beepsB"), isOn: $app.settings.marginBeeps)
             }
 
+            RideVoiceOptions()
             SectionHeader(title: L("set.engine"))
             Picker(L("set.engine"), selection: Binding(get: { app.settings.engineStyle }, set: { app.settings.engineStyle = $0; app.sound.setEngine(on: app.settings.engineSound, style: $0) })) {
                 ForEach(EngineStyle.allCases, id: \.self) { Text(L("en.\($0.rawValue)")).tag($0) }
@@ -544,5 +545,25 @@ private struct SafetyCheck: View {
             countdown -= 1
             if countdown == 0 { done = true }
         }
+    }
+}
+
+private struct RideVoiceOptions: View {
+    @AppStorage("ride.voiceInterval") private var interval = 1
+    @AppStorage("ride.voiceDistance") private var distance = false
+    @AppStorage("ride.voiceAverage") private var average = false
+    @AppStorage("ride.voiceEnergy") private var energy = false
+    @AppStorage("ride.voiceRange") private var remaining = false
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Stepper("Bilan vocal tous les \(interval) km", value: $interval, in: 1...20)
+            Toggle("Distance parcourue", isOn: $distance)
+            Toggle("Vitesse moyenne en mouvement", isOn: $average)
+            Toggle("Consommation moyenne", isOn: $energy)
+            Toggle("Autonomie avec réserve", isOn: $remaining)
+            Text("Avec les annonces vocales activées. Les alarmes restent indépendantes de cet intervalle.")
+                .font(.footnote).foregroundStyle(Theme.fg2)
+        }.padding(16).pane()
     }
 }

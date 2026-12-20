@@ -134,8 +134,6 @@ final class WheelManager: NSObject {
     }
     /// Nombre de cellules de la roue courante (corrige les tensions Begode et le pourcentage).
     var cells: Int = 36
-    /// Vrai quand le propriétaire a choisi la tension de sa roue : plus de correction automatique.
-    @ObservationIgnored var cellsLocked = false
 
     var onTelemetry: ((Telemetry) -> Void)?
     var onMetadata: ((Telemetry) -> Void)?
@@ -821,12 +819,6 @@ final class WheelManager: NSObject {
                 checkLighting()
                 if hasSample { onMetadata?(t) }
                 return
-            }
-            // Correction automatique du nombre de cellules (16S à 60S).
-            // Tension impossible pour le pack supposé (trop haute ou trop basse) : on le corrige, sauf choix du propriétaire.
-            if !cellsLocked, t.voltage > 0, t.voltage > Double(cells) * 4.25 || t.voltage < Double(cells) * 2.9, proto.brand != .gotway {
-                cells = WheelCatalog.guessCells(fromVoltage: t.voltage)
-                log("Pack corrigé : \(cells)S")
             }
             if t.speed != 0 || t.timestamp.timeIntervalSince(telemetry.timestamp) > 1 {
                 stoppedSince = nil

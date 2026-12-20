@@ -16,6 +16,8 @@ struct RangePlan: Equatable {
     var wh: Double                 // énergie prévue pour tout le trajet
     var startPercent: Double
     var arrivalPercent: Double
+    var reserve: Double
+    var warningPercent: Double { max(10, reserve) }
     var charger: CommunityService.Place?
     var whPerKm: Double { km > 0 ? wh / km : 20 }
     var routeFactor: Double        // km de route / km à vol d’oiseau (pour le suivi en roulant)
@@ -25,7 +27,7 @@ struct RangePlan: Equatable {
 @MainActor
 enum RangePlanner {
     static func plan(from: CLLocationCoordinate2D, to: CLLocationCoordinate2D, name: String, route given: [CLLocationCoordinate2D]?,
-                     whPerKm: Double, capacityWh: Double, percent: Double, places: [CommunityService.Place]) async -> RangePlan {
+                     whPerKm: Double, capacityWh: Double, percent: Double, reserve: Double, places: [CommunityService.Place]) async -> RangePlan {
         var pts = given ?? []
         var km = 0.0
         if pts.count < 2 {
@@ -60,12 +62,12 @@ enum RangePlanner {
         let climbWh = mass * 9.81 * ascent / 3600 / 0.75
         let regenWh = mass * 9.81 * descent / 3600 * 0.25
         let wh = km * base * tempF * windF + climbWh - regenWh
-        let cap = max(500, capacityWh)
+        let cap = max(1, capacityWh)
         let arrival = percent - wh / cap * 100
         // Recharge conseillée : la borne ou prise la plus proche du trajet, atteignable avec 5 % de marge.
         var charger: CommunityService.Place?
-        if arrival < 10 {
-            let reach = max(0, (percent - 5) / 100 * cap) / max(1, wh / max(0.1, km))   // km atteignables
+        if arrival < max(10, reserve) {
+            let reach = max(0, (percent - reserve) / 100 * cap) / max(1, wh / max(0.1, km))   // km atteignables
             var bestScore = Double.infinity
             var along = 0.0
             for (a, b) in zip(sample, sample.dropFirst()) {
@@ -79,7 +81,7 @@ enum RangePlanner {
         }
         let straight = max(0.1, dist(from, to))
         return RangePlan(name: name, destination: to, route: pts, km: km, ascent: ascent, descent: descent, windKmh: w.speed,
-                         headwind: headwind, temperature: w.temp, wh: wh, startPercent: percent, arrivalPercent: arrival,
+                         headwind: headwind, temperature: w.temp, wh: wh, startPercent: percent, arrivalPercent: arrival, reserve: reserve,
                          charger: charger, routeFactor: max(1, km / straight))
     }
 
@@ -137,7 +139,8 @@ struct RangePlannerSheet: View {
                 Button {
                     Task { await compute() }
                 } label: { Label(busy ? L("rg.busy") : L("rg.go"), systemImage: "battery.75percent") }
-                .buttonStyle(.gyraPrimary).disabled(busy || app.location.location == nil)
+                .buttonStyle(.gyraPrimary).disabled(busy || app.location.location == nil || !app.rangeConfigured)
+                if !app.rangeConfigured { Text("Vérifie la série et la capacité dans le Garage pour calculer l’arrivée.").foregroundStyle(Theme.warn) }
                 if app.location.location == nil { Text(L("rg.noGps")).font(.caption).foregroundStyle(Theme.warn) }
                 if let p = plan { result(p) }
             }
@@ -147,13 +150,14 @@ struct RangePlannerSheet: View {
     }
 
     @ViewBuilder private func result(_ p: RangePlan) -> some View {
-        let ok = p.arrivalPercent >= 10
+        let ok = p.arrivalPercent >= p.warningPercent
         VStack(alignment: .leading, spacing: 10) {
             HStack(alignment: .firstTextBaseline) {
                 Text(p.arrivalPercent > 0 ? "\(nf(p.arrivalPercent)) %" : L("rg.notEnough")).font(.num(40)).foregroundStyle(ok ? Theme.ok : Theme.crit)
                 Spacer()
                 Pill(text: ok ? L("rg.ok") : L("rg.short"), tone: ok ? .ok : .warn)
             }
+            Text("Réserve · \(nf(p.reserve)) %").font(.caption)
             Text(L("rg.arrival", ["s": nf(p.startPercent)])).font(.caption).foregroundStyle(Theme.fg3)
             Map {
                 MapPolyline(coordinates: p.route).stroke(Theme.cyan, lineWidth: 4)
@@ -195,7 +199,7 @@ struct RangePlannerSheet: View {
         plan = await RangePlanner.plan(from: me, to: dest, name: route?.name ?? L("rg.dest"),
                                        route: route?.coordinates, whPerKm: app.battery.whPerKm, capacityWh: capacity,
                                        percent: app.isConnected ? app.truePercent : app.currentWheel.lastBattery,
-                                       places: app.community.places)
+                                       reserve: Double(app.currentWheel.rangeReserve ?? 5), places: app.community.places)
         busy = false
     }
 }
