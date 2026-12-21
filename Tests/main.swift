@@ -1123,3 +1123,36 @@ do {
     }
     print("PASS NOSFET 501-504 references")
 }
+
+do {
+    func page(_ code: Int, _ level: UInt8) -> VeteranSettings {
+        var bytes = [UInt8](repeating: 128, count: 87)
+        bytes[46] = 8; bytes[50] = level
+        return VeteranSettings(Bytes(bytes), firmware: code, brand: code > 500000 ? .nosfet : .leaperkim)!
+    }
+    let change = VeteranChange.hardness(from: 50, to: 55)
+    for code in [5001,6007,7002] {
+        let s = page(code, 50)
+        check(s.packet(change) == Data([76,100,65,112,15,1,2,128,128,128,55,194,230,120,201]), "LeaperKim hardness frame")
+        check(!s.matches(change) && page(code, 55).matches(change), "hardness readback")
+        check(page(code, 49).packet(change) == nil && page(code, 128).packet(change) == nil, "changed or missing baseline")
+        check(s.packet(.hardness(from: 50, to: 56)) == nil, "hardness step limit")
+        check(page(code, 100).packet(.hardness(from: 100, to: 101)) == nil, "hardness range")
+    }
+    for code in [3001,4001,5000,5101,6101,7101,8001,9001,10001,504005] {
+        check(page(code, 50).packet(change) == nil, "unsupported hardware")
+    }
+}
+
+do {
+    var frame = [UInt8](repeating: 128, count: 74)
+    frame[46] = 8; frame[52] = 45; frame[64] = 62; frame[65] = 145; frame[69] = 90
+    let s = VeteranSettings(Bytes(frame), firmware: 5001, brand: .leaperkim)!
+    check(s.stopSpeedKmh == 45 && s.brakeAlarmPercent == 90 && s.chargeLimitV == 151.2, "LK limits")
+    let other = VeteranSettings(Bytes(frame), firmware: 504005, brand: .nosfet)!
+    check(other.stopSpeedKmh == nil && other.brakeAlarmPercent == nil && other.chargeLimitV == nil, "brand isolation")
+    frame[65] = 128
+    frame.removeLast()
+    let short = VeteranSettings(Bytes(frame), firmware: 5001, brand: .leaperkim)!
+    check(short.chargeLimitV == nil && short.brakeAlarmPercent == nil, "unknown base and CRC boundary")
+}

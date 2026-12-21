@@ -91,6 +91,7 @@ struct NosfetAngleReading {
 }
 
 enum VeteranChange: Equatable {
+    case hardness(from: Int, to: Int)
     case beeper(Int)
     case lamp(Bool)
     case brightness(Int)
@@ -110,6 +111,9 @@ struct VeteranSettings: Equatable {
     let sensitivity: Int?
     let assist: Int?
     let dip: Int?
+    let stopSpeedKmh: Int?
+    let chargeLimitV: Double?
+    let brakeAlarmPercent: Int?
 
     init?(_ f: Bytes, firmware: Int, brand: WheelBrand) {
         let series = firmware / 1000
@@ -129,10 +133,28 @@ struct VeteranSettings: Equatable {
         sensitivity = percent(50)
         assist = percent(66)
         dip = percent(68)
+        let lk = brand == .leaperkim
+        stopSpeedKmh = lk && (10...120).contains(f[52]) ? Int(f[52]) : nil
+        // Do not infer a base voltage when the controller returns 0x80.
+        if lk, f[64] <= 120, f[65] != 128, f[65] > 0,
+           let cells = VeteranProtocol.identity(firmware)?.cells {
+            let volts = Double(f[65]) + Double(f[64]) / 10
+            let cell = volts / Double(cells)
+            chargeLimitV = (3.5...4.25).contains(cell) ? volts : nil
+        } else { chargeLimitV = nil }
+        brakeAlarmPercent = lk && f.count >= 74 && (80...125).contains(f[69]) ? Int(f[69]) : nil
+    }
+
+    // LeaperKim hardware catalogue v9. Continuous adjustment is specific
+    // to 0050, 0060 and 0070, not every controller using the same page.
+    var continuousHardness: Int? {
+        guard [50, 60, 70].contains(firmware / 100), firmware % 100 > 0 else { return nil }
+        return sensitivity
     }
 
     func matches(_ change: VeteranChange) -> Bool {
         switch change {
+        case .hardness(_, let target): return continuousHardness == target
         case .beeper(let value): return beeper == value
         case .lamp(let value): return light == value
         case .brightness(let value): return brightness == value
@@ -145,6 +167,10 @@ struct VeteranSettings: Equatable {
         var channel: UInt8 = 0x64
         var payload: [UInt8]
         switch change {
+        case .hardness(let original, let target):
+            guard continuousHardness == original, (0...100).contains(target),
+                  abs(target - original) <= 5 else { return nil }
+            payload = [1, 2, 0x80, 0x80, 0x80, UInt8(target)]
         case .beeper(let level):
             guard let beeper, (1...100).contains(level), abs(level - beeper) <= 5 else { return nil }
             payload = [1, 2] + [UInt8](repeating: 0x80, count: 16) + [UInt8(level)]
@@ -1187,6 +1213,7 @@ extension WheelManualAction {
     var settingDescription: String {
         switch self {
         case .p6Light(let change): return change.title
+        case .veteran(_, .hardness(_, let target)): return "Dureté des pédales à \(target) %"
         case .veteran(_, .beeper(let value)): return "Volume des bips à \(value) %"
         case .veteran(_, .lamp(let on)): return on ? "Allumer le phare" : "Éteindre le phare"
         case .veteran(_, .brightness(let value)): return "Rétroéclairage à \(value) %"

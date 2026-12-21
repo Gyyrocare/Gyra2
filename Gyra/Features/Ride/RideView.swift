@@ -889,7 +889,7 @@ private struct VeteranReadings: View {
         }
         VStack(alignment: .leading, spacing: 8) {
             Divider()
-            Label("Pédales · lecture seule", systemImage: "lock.fill").font(.subheadline.bold())
+            Label("Mesures · lecture seule", systemImage: "lock.fill").font(.subheadline.bold())
             LabeledContent("Inclinaison", value: angle.map { nf($0, 2) + "°" } ?? "En attente")
             if app.wheel.profile == .nosfet, let device = app.wheel.deviceID,
                let reading = NosfetAngleReading(t, device: device, now: .now) {
@@ -897,8 +897,11 @@ private struct VeteranReadings: View {
             }
             if let mode = t.pedals { LabeledContent("Dureté", value: L("ped.\(mode.rawValue)")) }
             if let s = t.veteranSettings, (0...15).contains(Date().timeIntervalSince(s.received)) {
-                if let level = s.sensitivity { LabeledContent("Sensibilité", value: "\(level) %") }
-                if let level = s.dip { LabeledContent("Compensation", value: "\(level) %") }
+                if s.continuousHardness == nil, let level = s.sensitivity { LabeledContent("Sensibilité", value: "\(level) %") }
+                if let speed = s.stopSpeedKmh { LabeledContent("Seuil de vitesse", value: "\(speed) km/h") }
+                if let volts = s.chargeLimitV { LabeledContent("Limite de charge", value: nf(volts, 1) + " V") }
+                if let alarm = s.brakeAlarmPercent { LabeledContent("Alarme de surtension au freinage", value: "\(alarm) %") }
+                if let level = s.dip { LabeledContent(app.wheel.profile == .veteran ? "Réduction à l’accélération" : "Compensation", value: "\(level) %") }
                 if let level = s.assist { LabeledContent("Assistance dynamique", value: "\(level) %") }
                 if let pwm = s.pwmThreshold { LabeledContent("Seuil PWM", value: "\(pwm) %") }
             }
@@ -985,6 +988,12 @@ private struct VeteranPanel: View {
         if let value = s.brightness, w.veteranWriteLimit >= 20 {
             WheelLevelRow(title: "Rétroéclairage", value: value) {
                 propose(.veteran(s.firmware, .brightness($0)))
+            }.disabled(!enabled)
+        }
+        if let level = s.continuousHardness, w.profile == .veteran,
+           w.brand == .leaperkim, w.veteranWriteLimit >= 15 {
+            WheelLevelRow(title: "Dureté des pédales", value: level, minimum: 0) {
+                propose(.veteran(s.firmware, .hardness(from: level, to: $0)))
             }.disabled(!enabled)
         }
         VeteranReadings(t: w.telemetry)

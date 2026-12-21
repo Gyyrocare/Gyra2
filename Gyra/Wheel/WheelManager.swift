@@ -275,6 +275,11 @@ final class WheelManager: NSObject {
     }
 
     private func manualPacket(_ action: WheelManualAction) -> Data? {
+        if case .veteran(let code, .hardness) = action {
+            guard profile == .veteran, brand == .leaperkim,
+                  let model = VeteranProtocol.identity(code)?.model,
+                  telemetry.controllerModel == model else { return nil }
+        }
         if showsVeteranControls, case .veteran(let firmware, let change) = action,
            let s = telemetry.veteranSettings, s.firmware == firmware,
            let packet = s.packet(change), veteranWrites.route(bytes: packet.count) != nil {
@@ -329,6 +334,7 @@ final class WheelManager: NSObject {
         case .p6Light(.logo): return p6Settings?.logo
         case .p6Light(.indicators): return p6Settings?.indicators
         case .veteran(_, .brightness): return telemetry.veteranSettings?.brightness
+        case .veteran(_, .hardness): return telemetry.veteranSettings?.continuousHardness
         case .veteran(_, .beeper): return telemetry.veteranSettings?.beeper
         case .ksBrightness: return telemetry.headlightBrightness
         case .ksHeadlight: return telemetry.ksHeadlight.map { Int($0.mode.rawValue) }
