@@ -53,6 +53,8 @@ struct ControllerReadings {
         if let mode = t.pedals, t.begodeSettings.map({ fresh($0.received, 15) }) ?? true {
             rows.append(("Mode des pédales", L("ped.\(mode.rawValue)")))
         }
+        if let level = t.leaperKimRideLevel { rows.append(("Mode de conduite", "\(level) / 100")) }
+        if let hot = t.leaperKimBatteryHot { rows.append(("État thermique de la batterie", hot ? "Élevé" : "Normal")) }
         if let limit = t.reportedLimit {
             rows.append(("Limite signalée", "\(nf(limit, 1)) km/h"))
         }

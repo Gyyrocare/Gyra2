@@ -398,6 +398,24 @@ final class VeteranProtocol: WheelProtocol {
             case 3: t.pedals = .hard
             default: t.pedals = nil
             }
+            // LK ride level, physical attitude and battery status belong to the
+            // main frame, independently of the pedal setting on pages 0 and 4.
+            t.leaperKimPose = nil
+            t.leaperKimBatteryHot = nil
+            t.leaperKimRideLevel = nil
+            if brand == .leaperkim, (3...10).contains(raw / 1000), raw % 100 != 0,
+               total >= 51, t.voltage > 0 {
+                let pose = f.s16be(32)
+                if (-18000...18000).contains(pose) { t.leaperKimPose = Double(pose) / 100 }
+                switch f.u16be(36) {
+                case 111: t.leaperKimBatteryHot = false
+                case 100, 101, 110: t.leaperKimBatteryHot = true
+                default: break
+                }
+                if [50, 60, 70].contains(raw / 100), (100...200).contains(Int(f[31])) {
+                    t.leaperKimRideLevel = Int(f[31]) - 100
+                }
+            }
             t.firmwareCode = raw
             t.phaseCurrent = Double(f.s16be(16)) / (raw / 1000 >= 3 ? -10 : 10)
             t.temperature = Double(f.s16be(18)) / 100

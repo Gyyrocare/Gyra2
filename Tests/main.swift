@@ -1315,6 +1315,19 @@ do {
         seal(&frame)
         _ = decoder.feed(Data(frame), into: &sample, cells: 36)
     }
+    frame[31] = 165; frame[32] = 255; frame[33] = 131
+    frame[37] = 111
+    receiveSensorPage(0)
+    check(sample.leaperKimBatteryHot == false && sample.leaperKimRideLevel == 65, "LK normal status and ride level")
+    check(sample.leaperKimPose == -1.25 && sample.pedalTiltDegrees == 0, "LK pose separate from pedal angle")
+    for code: UInt8 in [100,101,110] {
+        frame[37] = code
+        receiveSensorPage(4)
+        check(sample.leaperKimBatteryHot == true, "LK elevated battery temperature status")
+    }
+    frame[31] = 255; frame[32] = 128; frame[33] = 0; frame[37] = 0
+    receiveSensorPage(0)
+    check(sample.leaperKimBatteryHot == nil && sample.leaperKimPose == nil && sample.leaperKimRideLevel == nil, "LK invalid fields clear previous values")
     frame[69] = 255; frame[70] = 156; frame[72] = 125
     receiveSensorPage(0)
     check(sample.packCurrentMagnitude == [0: 1.0, 1: 1.25], "independent LK pack currents")

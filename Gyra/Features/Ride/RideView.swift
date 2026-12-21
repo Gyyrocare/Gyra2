@@ -987,8 +987,20 @@ private struct VeteranReadings: View {
             if (app.wheel.profile == .nosfet || app.wheel.profile == .veteran) && t.speed == 0 {
                 VeteranUnavailableControls(t: t, writes: app.wheel.veteranWrites)
             }
+            if app.wheel.profile == .veteran, !app.wheel.stale {
+                if let hot = t.leaperKimBatteryHot {
+                    LabeledContent("État thermique de la batterie", value: hot ? "Élevé" : "Normal")
+                        .foregroundStyle(hot ? Theme.warn : Theme.fg2)
+                }
+                if let level = t.leaperKimRideLevel {
+                    LabeledContent("Mode de conduite", value: "\(level) / 100")
+                }
+                if let pose = t.leaperKimPose {
+                    LabeledContent("Inclinaison actuelle de la roue", value: nf(pose, 2) + "°")
+                }
+            }
             Label("Mesures · lecture seule", systemImage: "lock.fill").font(.subheadline.bold())
-            LabeledContent("Inclinaison", value: angle.map { nf($0, 2) + "°" } ?? "En attente")
+            LabeledContent("Inclinaison des pédales", value: angle.map { nf($0, 2) + "°" } ?? "En attente")
             if let device = app.wheel.deviceID,
                let reading = VeteranAngleReading(t, device: device, now: .now),
                app.wheel.profile == (reading.isNosfet ? .nosfet : .veteran) {

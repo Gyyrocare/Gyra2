@@ -336,6 +336,10 @@ struct CellsView: View {
             LargeTitle(title: L("cells.title"), subtitle: L("cells.lead"))
             CellJournal(wheelID: app.currentWheel.id).id(app.currentWheel.id)
             if app.isConnected && !app.wheel.stale {
+                if let hot = app.telemetry.leaperKimBatteryHot {
+                    LabeledContent("État thermique signalé par LeaperKim", value: hot ? "Élevé" : "Normal")
+                        .foregroundStyle(hot ? Theme.warn : Theme.fg2)
+                }
                 NosfetPackOverview(t: app.telemetry)
                 PackReceptionView(t: app.telemetry)
             }

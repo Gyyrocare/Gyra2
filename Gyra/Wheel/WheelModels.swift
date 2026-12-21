@@ -263,6 +263,9 @@ struct Telemetry: Equatable {
     var speedAlarms: [Int] = []
     var controllerModel: String?
     var firmwareCode: Int?
+    var leaperKimBatteryHot: Bool?
+    var leaperKimPose: Double?
+    var leaperKimRideLevel: Int?
     var sampleReceived = false
     var pwmReceived = false
     var speed: Double = 0              // km/h (valeur absolue)

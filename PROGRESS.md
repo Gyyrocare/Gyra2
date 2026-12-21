@@ -22,3 +22,11 @@ Recherche de journaux Bluetooth dans les téléchargements et les sorties locale
 Le suivi repart de zéro pour chaque itinéraire. Après 1 km mesuré avec au moins 90 % de couverture, la surconsommation augmente progressivement le coût prévu au kilomètre. La pondération atteint 75 % à 3 km afin de conserver une part du plan météo et relief. La récupération en descente ne réduit pas le coût prévu. Ces seuils sont des choix à évaluer en roulant. Les courants estimés restent exclus de cet ajustement.
 
 Contrôles effectués sur la formule indépendante en Python, six scénarios et 3 050 combinaisons. Syntaxe des quatre fichiers Swift vérifiée. Six assertions Swift ajoutées, à exécuter avec le banc Swift. Aucun essai GPS réel.
+
+## LeaperKim
+
+Les recharges, le guidage et les vibrations ont été laissés de côté à la demande du propriétaire. Reprise marque par marque sur LeaperKim.
+
+- Lecture sur trames avec CRC valide des séries 3 à 10 avec révision identifiée. L’état thermique de batterie reprend les codes constructeur 111 (normal) et 100, 101, 110 (élevé). Les autres codes sont ignorés.
+- Affichage séparé de l’angle instantané et de l’inclinaison des pédales. Niveau de conduite continu limité aux codes matériel 0050, 0060 et 0070.
+- Correspondances comparées à BtManager, ControlActivity, SecondPageFragment et UpgradeActivity de l’archive Leaperkim. Six fichiers vérifiés syntaxiquement. Les cinq tests Python des traces passent. Les nouveaux tests Swift et les essais sur roue restent à réaliser. Aucune nouvelle commande envoyée.
