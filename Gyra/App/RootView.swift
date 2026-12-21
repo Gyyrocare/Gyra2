@@ -15,7 +15,8 @@ struct RootView: View {
                     .badge(app.chat.dmUnread)
                 Tab(L("tab.garage"), systemImage: "wrench.and.screwdriver", value: 4) { NavigationStack { GarageView() } }
             }
-            .modifier(MinimizeTabBarOnScroll())
+            .tint(Theme.cyan)
+            .modifier(StableTabBar())
 
             VStack(spacing: 6) {
                 GroupAlertBanner()
@@ -70,10 +71,10 @@ struct OverlayBox: Identifiable {
     }
 }
 
-/// iOS 26 : la barre d’onglets se réduit quand on fait défiler.
-struct MinimizeTabBarOnScroll: ViewModifier {
+/// iOS 26 : garder les cinq destinations visibles pendant le défilement.
+struct StableTabBar: ViewModifier {
     func body(content: Content) -> some View {
-        if #available(iOS 26.0, *) { content.tabBarMinimizeBehavior(.onScrollDown) } else { content }
+        if #available(iOS 26.0, *) { content.tabBarMinimizeBehavior(.never) } else { content }
     }
 }
 

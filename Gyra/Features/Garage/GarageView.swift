@@ -8,10 +8,83 @@ struct GarageView: View {
     @State private var renaming = false
     @State private var renameText = ""
 
+    private var batteryPage: some View {
+        let w = app.currentWheel
+        return ScreenScroll {
+            LargeTitle(title: L("g.secBattery"))
+            if app.hasWheel {
+                NavigationLink { ChargeLog(id: w.id) } label: { Label(L("ridePlus.details"), systemImage: "bolt.batteryblock") }.buttonStyle(.gyraSecondary)
+            }
+            GroupedList {
+                NavRow(icon: "battery.75percent", tone: .ok, title: L("bat.health"), subtitle: L("bat.healthSub"), value: app.battery.internalResistance > 0 ? "\(nf(app.battery.internalResistance)) mΩ" : nil) { BatteryHealthView() }
+                NavRow(icon: "square.grid.3x3.fill", tone: app.telemetry.maximumCellGap == nil || app.wheel.stale ? .neutral : (app.telemetry.maximumCellGap ?? 0) > 40 ? .warn : .ok, title: L("cells.title"), subtitle: app.wheel.stale ? "Signal perdu" : app.telemetry.maximumCellGap.map { L("cells.sub", ["v": nf($0)]) } ?? "Aucune cellule reçue") { CellsView() }
+                NavRow(icon: "powerplug.fill", tone: .cyan, title: L("chg.assistant"), subtitle: L("chg.assistSub")) { ChargeView() }
+            }
+            if app.isConnected { PackComparison(t: app.telemetry) }
+        }
+        .navigationBarTitleDisplayMode(.inline)
+    }
+
+    private var diagnosticsPage: some View {
+        let w = app.currentWheel
+        return ScreenScroll {
+            LargeTitle(title: L("menu.tools"))
+            if app.hasWheel {
+                NavigationLink { ErrorLogView() } label: {
+                    Label("Diagnostic Bluetooth et événements", systemImage: "waveform.path.ecg")
+                }
+            }
+
+            if !app.settings.knownWheels.isEmpty {
+                AutomaticConnectionOptions()
+            }
+            SectionHeader(title: L("cal.sec"))
+            GpsCalibrationCard()
+            if app.hasWheel && app.wheel.state != .demo {
+                NavigationLink { ControlChecksView(device: w.id) } label: {
+                    Label(L("ridePlus.checks"), systemImage: "checklist")
+                }.buttonStyle(.gyraSecondary)
+            }
+            DiagCaptureCard()
+        }
+        .navigationBarTitleDisplayMode(.inline)
+    }
+
+    private var documentsPage: some View {
+        let w = app.currentWheel
+        return ScreenScroll {
+            LargeTitle(title: L("menu.docs"))
+            if app.hasWheel {
+                NavigationLink { WheelPassport(wheel: w).id(w.id) } label: {
+                    Label("Carnet, factures et entretien", systemImage: "book.closed")
+                }.buttonStyle(.gyraSecondary)
+            }
+            GroupedList {
+                NavRow(icon: "checkmark.shield.fill", tone: .red, title: L("cert.title"), subtitle: L("cert.sub")) { CertificateView() }
+                Button { app.overlay = .police } label: {
+                    ListRow(icon: "eye.fill", tone: .red, title: L("pol.title"), subtitle: L("pol.sub")) {
+                        Image(systemName: "chevron.right").font(.system(size: 13, weight: .semibold)).foregroundStyle(Theme.fg3)
+                    }
+                }
+                .buttonStyle(.plain)
+                NavRow(icon: "gauge.with.dots.needle.33percent", title: L("br.title"), subtitle: L("br.sub")) { BridageView() }
+                NavRow(icon: "person.wave.2.fill", tone: .cyan, title: L("as.title"), subtitle: app.assist.isOn ? L("as.on") : L("as.sub")) { AssistView() }
+            }
+        }
+        .navigationBarTitleDisplayMode(.inline)
+    }
+
     var body: some View {
         let w = app.currentWheel
         ScreenScroll {
-            LargeTitle(title: L("tab.garage"))
+            HStack {
+                LargeTitle(title: L("tab.garage"))
+                if app.hasWheel {
+                    Button { app.showWheelPicker = true } label: {
+                        Image(systemName: "plus").font(.headline).frame(width: 46, height: 46).pane(16, tint: Theme.cyan)
+                    }.accessibilityLabel(L("ride.connect"))
+                }
+            }
             if !app.hasWheel {
                 VStack(alignment: .leading, spacing: 14) {
                     HStack(spacing: 16) {
@@ -28,7 +101,8 @@ struct GarageView: View {
             } else {
             VStack(spacing: 14) {
                 HStack(spacing: 16) {
-                    WheelArt(accent: w.brand == .inmotion ? Theme.cyan : Theme.red).frame(width: 118, height: 150)
+                    WheelArt(accent: app.isConnected ? Theme.cyan : Theme.fg3).frame(width: 86, height: 110)
+                        .background(Circle().fill(Theme.cyan.opacity(0.09)).overlay(Circle().strokeBorder(Theme.cyan.opacity(0.24))))
                     VStack(alignment: .leading, spacing: 6) {
                         CapLabel("\(w.brand.displayName) · \(w.brand.protocolName)")
                         Button { renameText = w.model; renaming = true } label: {
@@ -56,9 +130,9 @@ struct GarageView: View {
                     HStack(spacing: 8) {
                         ForEach(app.settings.knownWheels) { k in
                             Button(k.model) { app.switchWheel(k.id) }
-                                .font(.system(size: 13, weight: .medium)).padding(.horizontal, 14).frame(height: 36)
+                                .font(.system(size: 13, weight: .medium)).padding(.horizontal, 14).frame(minHeight: 44)
                                 .foregroundStyle(k.id == w.id ? Color(hex: 0x07080C) : Theme.fg2)
-                                .background(k.id == w.id ? AnyShapeStyle(Theme.fg) : AnyShapeStyle(Theme.pane2), in: Capsule())
+                                .background(k.id == w.id ? AnyShapeStyle(Theme.cyan) : AnyShapeStyle(Theme.pane2), in: Capsule())
                         }
                     }
                 }
@@ -68,11 +142,10 @@ struct GarageView: View {
             }
 
             if app.hasWheel {
-                NavigationLink { ErrorLogView() } label: {
-                    Label("Diagnostic Bluetooth et événements", systemImage: "waveform.path.ecg")
-                }
+                NavigationLink { WheelSetup(id: w.id).id(w.id) } label: {
+                    Label(L("ridePlus.setupPrefix") + w.displayName, systemImage: "slider.horizontal.3")
+                }.buttonStyle(.gyraPrimary)
             }
-
             HStack(spacing: 8) {
                 ControlButton(icon: "mappin.and.ellipse", title: L("g.where"), value: app.hasWheel ? w.lastSeen.formatted(.relative(presentation: .named)) : "—", active: false) {
                     app.selectedTab = 1
@@ -81,7 +154,7 @@ struct GarageView: View {
                     VStack(spacing: 6) {
                         Image(systemName: "shield.lefthalf.filled").font(.system(size: 21))
                         Text(L("g.theft")).font(.system(size: 12, weight: .medium))
-                        Text(app.stolen ? L("at.searching").uppercased() : "OK").font(.system(size: 9.5, design: .monospaced)).foregroundStyle(Theme.fg3)
+                        Text(app.stolen ? L("at.searching").uppercased() : "›").font(.system(size: 9.5, design: .monospaced)).foregroundStyle(Theme.fg3)
                     }
                     .foregroundStyle(app.stolen ? Theme.red2 : Theme.fg2)
                     .frame(maxWidth: .infinity, minHeight: 86).pane(22, tint: app.stolen ? Theme.red : nil, interactive: true)
@@ -92,49 +165,10 @@ struct GarageView: View {
                 }
             }
 
-            if app.hasWheel {
-                NavigationLink { WheelSetup(id: w.id).id(w.id) } label: {
-                    Label(L("ridePlus.setupPrefix") + w.displayName, systemImage: "slider.horizontal.3")
-                }.buttonStyle(.gyraPrimary)
-                NavigationLink { WheelPassport(wheel: w).id(w.id) } label: {
-                    Label("Carnet, factures et entretien", systemImage: "book.closed")
-                }.buttonStyle(.gyraSecondary)
-                if app.isConnected { PackComparison(t: app.telemetry) }
-            }
-            if !app.settings.knownWheels.isEmpty {
-                AutomaticConnectionOptions()
-            }
-            SectionHeader(title: L("g.secBattery"))
-            if app.hasWheel {
-                NavigationLink { ChargeLog(id: w.id) } label: { Label(L("ridePlus.details"), systemImage: "bolt.batteryblock") }.buttonStyle(.gyraSecondary)
-            }
             GroupedList {
-                NavRow(icon: "battery.75percent", tone: .ok, title: L("bat.health"), subtitle: L("bat.healthSub"), value: app.battery.internalResistance > 0 ? "\(nf(app.battery.internalResistance)) mΩ" : nil) { BatteryHealthView() }
-                NavRow(icon: "square.grid.3x3.fill", tone: app.telemetry.maximumCellGap == nil || app.wheel.stale ? .neutral : (app.telemetry.maximumCellGap ?? 0) > 40 ? .warn : .ok, title: L("cells.title"), subtitle: app.wheel.stale ? "Signal perdu" : app.telemetry.maximumCellGap.map { L("cells.sub", ["v": nf($0)]) } ?? "Aucune cellule reçue") { CellsView() }
-                NavRow(icon: "powerplug.fill", tone: .cyan, title: L("chg.assistant"), subtitle: L("chg.assistSub")) { ChargeView() }
-            }
-            SectionHeader(title: L("cal.sec"))
-            GpsCalibrationCard()
-            if app.hasWheel && app.wheel.state != .demo {
-                NavigationLink { ControlChecksView(device: w.id) } label: {
-                    Label(L("ridePlus.checks"), systemImage: "checklist")
-                }.buttonStyle(.gyraSecondary)
-            }
-            DiagCaptureCard()
-            SectionHeader(title: L("g.secLaw"))
-            GroupedList {
-                NavRow(icon: "checkmark.shield.fill", tone: .red, title: L("cert.title"), subtitle: L("cert.sub")) { CertificateView() }
-                Button { app.overlay = .police } label: {
-                    ListRow(icon: "eye.fill", tone: .red, title: L("pol.title"), subtitle: L("pol.sub")) {
-                        Image(systemName: "chevron.right").font(.system(size: 13, weight: .semibold)).foregroundStyle(Theme.fg3)
-                    }
-                }
-                .buttonStyle(.plain)
-                NavRow(icon: "gauge.with.dots.needle.33percent", title: L("br.title"), subtitle: L("br.sub")) { BridageView() }
-                NavRow(icon: "person.wave.2.fill", tone: .cyan, title: L("as.title"), subtitle: app.assist.isOn ? L("as.on") : L("as.sub")) { AssistView() }
-            }
-            SectionHeader(title: L("g.secSafety"))
-            GroupedList {
+                NavRow(icon: "bolt.batteryblock.fill", tone: .ok, title: L("g.secBattery"), subtitle: L("bat.health") + " · " + L("cells.title")) { batteryPage }
+                NavRow(icon: "waveform.path.ecg", tone: .cyan, title: L("menu.tools"), subtitle: "Bluetooth · GPS · " + L("ridePlus.checks")) { diagnosticsPage }
+                NavRow(icon: "book.closed.fill", tone: .violet, title: L("menu.docs"), subtitle: L("menu.service") + " · " + L("cert.title")) { documentsPage }
                 NavRow(icon: "exclamationmark.triangle.fill", tone: .red, title: L("saf.title"), subtitle: L("saf.sub")) { SafetyView() }
             }
             SectionHeader(title: L("g.secApp"))
@@ -144,7 +178,7 @@ struct GarageView: View {
                 NavRow(icon: "sparkles", tone: .violet, title: L("siri.title"), subtitle: L("siri.sub")) { SiriView() }
                 Button { app.overlay = .onboarding } label: { ListRow(icon: "play.fill", title: L("onb.again")) }.buttonStyle(.plain)
             }
-            Text("Gyra 3.0 · \(L("g.by"))").font(.caption).foregroundStyle(Theme.fg3).padding(.top, 4)
+            Text("Gyra \(app.updates.installedVersion) · \(app.updates.installedBuild)").font(.caption).foregroundStyle(Theme.fg3).padding(.top, 4)
         }
         .toolbar(.hidden, for: .navigationBar)
         .alert(L("wn.title"), isPresented: $renaming) {

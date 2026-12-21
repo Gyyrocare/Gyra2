@@ -3,12 +3,21 @@ import SwiftUI
 // MARK: - Verre (Liquid Glass sur iOS 26, matériau translucide avant)
 
 struct GlassPane: ViewModifier {
-    var radius: CGFloat = 28
+    var radius: CGFloat = 20
     var tint: Color? = nil
     var interactive = false
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
 
     func body(content: Content) -> some View {
-        if #available(iOS 26.0, *) {
+        if !interactive || reduceTransparency {
+            let shape = RoundedRectangle(cornerRadius: radius, style: .continuous)
+            content
+                .background {
+                    shape.fill(LinearGradient(colors: [Theme.ink3, Theme.ink2], startPoint: .topLeading, endPoint: .bottomTrailing))
+                    if let tint { shape.fill(tint.opacity(0.10)) }
+                }
+                .overlay(shape.strokeBorder((tint ?? .white).opacity(tint == nil ? 0.105 : 0.32)))
+        } else if #available(iOS 26.0, *) {
             content.glassEffect(glass, in: .rect(cornerRadius: radius))
         } else {
             content
@@ -28,7 +37,7 @@ struct GlassPane: ViewModifier {
 }
 
 extension View {
-    func pane(_ radius: CGFloat = 28, tint: Color? = nil, interactive: Bool = false) -> some View {
+    func pane(_ radius: CGFloat = 20, tint: Color? = nil, interactive: Bool = false) -> some View {
         modifier(GlassPane(radius: radius, tint: tint, interactive: interactive))
     }
     func cardPadding() -> some View { padding(16) }
@@ -40,7 +49,7 @@ struct CapLabel: View {
     let text: String
     var color: Color = Theme.fg3
     init(_ text: String, color: Color = Theme.fg3) { self.text = text; self.color = color }
-    var body: some View { Text(text.uppercased()).font(.cap).tracking(1).foregroundStyle(color) }
+    var body: some View { Text(text.uppercased()).font(.caption.weight(.semibold)).tracking(0.9).foregroundStyle(color) }
 }
 
 struct Pill: View {
@@ -50,9 +59,9 @@ struct Pill: View {
     var body: some View {
         HStack(spacing: 5) {
             if let icon { Image(systemName: icon).font(.system(size: 11, weight: .semibold)) }
-            Text(text).font(.system(size: 12, weight: .semibold))
+            Text(text).font(.caption.weight(.semibold))
         }
-        .padding(.horizontal, 9).frame(height: 24)
+        .padding(.horizontal, 9).frame(minHeight: 26)
         .foregroundStyle(tone == .neutral ? Theme.fg2 : tone.color)
         .background(tone.soft, in: Capsule())
     }
@@ -75,7 +84,13 @@ struct IconTile: View {
 struct SectionHeader: View {
     let title: String
     var body: some View {
-        CapLabel(title).padding(.horizontal, 4).padding(.top, 10).frame(maxWidth: .infinity, alignment: .leading)
+        HStack(spacing: 9) {
+            RoundedRectangle(cornerRadius: 2).fill(Theme.cyan).frame(width: 4, height: 16)
+            Text(title).font(.headline).foregroundStyle(Theme.fg)
+        }
+        .padding(.horizontal, 3).padding(.top, 8)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .accessibilityAddTraits(.isHeader)
     }
 }
 
@@ -85,7 +100,7 @@ struct LargeTitle: View {
     var color: Color = Theme.fg
     var body: some View {
         VStack(alignment: .leading, spacing: 4) {
-            Text(title).font(.title()).foregroundStyle(color)
+            Text(title).font(.largeTitle.bold()).fontDesign(.rounded).foregroundStyle(color)
             if let subtitle { Text(subtitle).font(.subheadline).foregroundStyle(Theme.fg2) }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -105,16 +120,16 @@ struct ListRow<Accessory: View>: View {
     var body: some View {
         HStack(spacing: 12) {
             if let icon { IconTile(icon: icon, tone: tone) }
-            VStack(alignment: .leading, spacing: 1) {
-                Text(title).font(.system(size: 15, weight: .medium)).foregroundStyle(Theme.fg)
-                if let subtitle { Text(subtitle).font(.system(size: 12.5)).foregroundStyle(Theme.fg3) }
+            VStack(alignment: .leading, spacing: 3) {
+                Text(title).font(.body.weight(.medium)).foregroundStyle(Theme.fg)
+                if let subtitle { Text(subtitle).font(.subheadline).foregroundStyle(Theme.fg3) }
             }
             Spacer(minLength: 8)
             if let value { Text(value).font(.system(size: 14)).foregroundStyle(Theme.fg2) }
             accessory()
         }
         .padding(.horizontal, 16).padding(.vertical, 9)
-        .frame(minHeight: 52)
+        .frame(minHeight: 60)
         .contentShape(Rectangle())
     }
 }
@@ -241,23 +256,30 @@ struct Avatar: View {
 
 /// Bouton principal (rouge) ou secondaire (verre).
 struct GyraButtonStyle: ButtonStyle {
-    enum Kind { case primary, secondary, light, cyan }
+    enum Kind { case primary, secondary, light, cyan, emergency }
     var kind: Kind = .secondary
+    @Environment(\.isEnabled) private var enabled
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     func makeBody(configuration: Configuration) -> some View {
-        configuration.label
-            .font(.system(size: 15, weight: .semibold))
+        let shape = RoundedRectangle(cornerRadius: 16, style: .continuous)
+        return configuration.label
+            .font(.headline)
+            .multilineTextAlignment(.center)
+            .padding(.horizontal, 12).padding(.vertical, 8)
             .frame(maxWidth: .infinity, minHeight: 50)
-            .foregroundStyle(kind == .light || kind == .cyan ? Color(hex: 0x07080C) : Theme.fg)
+            .foregroundStyle(kind == .secondary ? Theme.fg : Theme.ink)
             .background {
                 switch kind {
-                case .primary: Capsule().fill(Theme.red).shadow(color: Theme.red.opacity(0.45), radius: 16, y: 6)
-                case .light: Capsule().fill(Theme.fg)
-                case .cyan: Capsule().fill(Theme.cyan)
-                case .secondary: Capsule().fill(Theme.pane2).overlay(Capsule().strokeBorder(Theme.line))
+                case .primary: shape.fill(LinearGradient(colors: [Theme.cyan, Color(hex: 0x7CCBFF)], startPoint: .leading, endPoint: .trailing))
+                case .emergency: shape.fill(Theme.red2)
+                case .light: shape.fill(Theme.fg)
+                case .cyan: shape.fill(Theme.cyan)
+                case .secondary: shape.fill(Theme.pane2).overlay(shape.strokeBorder(Theme.line2))
                 }
             }
-            .scaleEffect(configuration.isPressed ? 0.97 : 1)
-            .animation(.snappy(duration: 0.15), value: configuration.isPressed)
+            .opacity(enabled ? (configuration.isPressed ? 0.78 : 1) : 0.46)
+            .scaleEffect(configuration.isPressed && !reduceMotion ? 0.98 : 1)
+            .animation(reduceMotion ? nil : .easeOut(duration: 0.14), value: configuration.isPressed)
     }
 }
 
@@ -275,7 +297,7 @@ struct ScreenBackground: View {
     var body: some View {
         ZStack {
             Theme.ink
-            RadialGradient(colors: [glow.opacity(strength), .clear], center: .init(x: 0.5, y: 0.28), startRadius: 0, endRadius: 280)
+            RadialGradient(colors: [glow.opacity(strength), .clear], center: .topLeading, startRadius: 0, endRadius: 440)
         }
         .ignoresSafeArea()
     }
@@ -287,11 +309,13 @@ struct ScreenScroll<Content: View>: View {
     var body: some View {
         ScrollView {
             VStack(spacing: 14) { content() }
+                .frame(maxWidth: 760)
+                .frame(maxWidth: .infinity)
                 .padding(.horizontal, 16)
                 .padding(.top, 6)
                 .padding(.bottom, 32)
         }
         .scrollIndicators(.hidden)
-        .background(ScreenBackground(strength: 0.04))
+        .background(ScreenBackground(strength: 0.105))
     }
 }

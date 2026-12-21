@@ -26,7 +26,7 @@ struct FallView: View {
                     .foregroundStyle(sent ? Theme.red2 : Theme.fg2)
                 Spacer()
                 Button(L("fall.ok")) { app.fallConfirmedOK() }.buttonStyle(.gyraLight)
-                Button(L("fall.now")) { send() }.buttonStyle(.gyraPrimary).disabled(sent)
+                Button(L("fall.now")) { send() }.buttonStyle(GyraButtonStyle(kind: .emergency)).disabled(sent)
             }
             .padding(24)
             .frame(maxWidth: .infinity, maxHeight: .infinity)

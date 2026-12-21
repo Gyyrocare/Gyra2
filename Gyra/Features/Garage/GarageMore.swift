@@ -219,6 +219,74 @@ struct AccessoriesView: View {
 struct SettingsView: View {
     @Environment(AppState.self) private var app
     @State private var showQR = false
+    private var alarmOptions: some View {
+        @Bindable var app = app
+        return ScreenScroll {
+            LargeTitle(title: L("set.alarms"))
+            TripPreferences()
+            VStack(spacing: 0) {
+                AlarmSlider(title: L("al.speed"), value: $app.settings.alarms.speed, range: 15...70, unit: "km/h")
+                AlarmSlider(title: L("al.pwm"), value: $app.settings.alarms.pwm, range: 60...90, unit: "%")
+                AlarmSlider(title: L("al.temp"), value: $app.settings.alarms.temperature, range: 50...80, unit: "°C")
+                AlarmSlider(title: L("al.current"), value: $app.settings.alarms.current, range: 30...90, unit: "A")
+            }
+            .pane()
+        }
+        .navigationBarTitleDisplayMode(.inline)
+    }
+
+    private var voiceOptions: some View {
+        @Bindable var app = app
+        return ScreenScroll {
+            LargeTitle(title: L("set.voice"))
+            GroupedList {
+                ToggleRow(icon: "speaker.wave.2.fill", tone: .cyan, title: L("set.voiceOn"), subtitle: L("set.voiceB"), isOn: $app.settings.voiceOn)
+                ToggleRow(icon: "gauge.with.dots.needle.67percent", title: L("vo.speed"), isOn: $app.settings.voiceSpeed)
+                ToggleRow(icon: "battery.75percent", title: L("vo.battery"), isOn: $app.settings.voiceBattery)
+                ToggleRow(icon: "exclamationmark.triangle", title: L("vo.pwm"), isOn: $app.settings.voicePWM)
+                ToggleRow(icon: "bell.fill", tone: .warn, title: L("set.beeps"), subtitle: L("set.beepsB"), isOn: $app.settings.marginBeeps)
+            }
+
+            RideVoiceOptions()
+            SectionHeader(title: L("set.engine"))
+            Picker(L("set.engine"), selection: Binding(get: { app.settings.engineStyle }, set: { app.settings.engineStyle = $0; app.sound.setEngine(on: app.settings.engineSound, style: $0) })) {
+                ForEach(EngineStyle.allCases, id: \.self) { Text(L("en.\($0.rawValue)")).tag($0) }
+            }
+            .pickerStyle(.segmented)
+        }
+        .navigationBarTitleDisplayMode(.inline)
+    }
+
+    private var lightOptions: some View {
+        @Bindable var app = app
+        return ScreenScroll {
+            LargeTitle(title: L("set.lights"))
+            GroupedList {
+                ToggleRow(icon: "sunset.fill", tone: .warn, title: L("set.sunset"), subtitle: L("set.sunsetB"), isOn: $app.settings.sunsetLight)
+                ToggleRow(icon: "road.lanes.curved.right", title: L("set.tunnel"), subtitle: L("set.tunnelB"), isOn: $app.settings.tunnelLight)
+            }
+        }
+        .navigationBarTitleDisplayMode(.inline)
+    }
+
+    private var weightOptions: some View {
+        @Bindable var app = app
+        return ScreenScroll {
+            LargeTitle(title: L("wt.title"))
+            VStack(alignment: .leading, spacing: 8) {
+                HStack { Text(L("wt.body")).font(.subheadline).foregroundStyle(Theme.fg2); Spacer(); Text("\(nf(app.settings.carriedWeightKg)) kg").font(.num(22)) }
+                Slider(value: $app.settings.carriedWeightKg, in: 0...20, step: 1).tint(Theme.cyan)
+                Button(L("wt.calib")) {
+                    app.settings.emptyCalibrationWhKm = app.battery.whPerKm
+                    app.toast(.ok, "scalemass", L("wt.calibDone"))
+                }
+                .buttonStyle(.gyraSecondary)
+            }
+            .padding(16).pane()
+        }
+        .navigationBarTitleDisplayMode(.inline)
+    }
+
     var body: some View {
         @Bindable var app = app
         ScreenScroll {
@@ -237,50 +305,12 @@ struct SettingsView: View {
             }
             .pickerStyle(.segmented)
 
-            SectionHeader(title: L("set.alarms"))
-            TripPreferences()
-            VStack(spacing: 0) {
-                AlarmSlider(title: L("al.speed"), value: $app.settings.alarms.speed, range: 15...70, unit: "km/h")
-                AlarmSlider(title: L("al.pwm"), value: $app.settings.alarms.pwm, range: 60...90, unit: "%")
-                AlarmSlider(title: L("al.temp"), value: $app.settings.alarms.temperature, range: 50...80, unit: "°C")
-                AlarmSlider(title: L("al.current"), value: $app.settings.alarms.current, range: 30...90, unit: "A")
-            }
-            .pane()
-
-            SectionHeader(title: L("set.voice"))
             GroupedList {
-                ToggleRow(icon: "speaker.wave.2.fill", tone: .cyan, title: L("set.voiceOn"), subtitle: L("set.voiceB"), isOn: $app.settings.voiceOn)
-                ToggleRow(icon: "gauge.with.dots.needle.67percent", title: L("vo.speed"), isOn: $app.settings.voiceSpeed)
-                ToggleRow(icon: "battery.75percent", title: L("vo.battery"), isOn: $app.settings.voiceBattery)
-                ToggleRow(icon: "exclamationmark.triangle", title: L("vo.pwm"), isOn: $app.settings.voicePWM)
-                ToggleRow(icon: "bell.fill", tone: .warn, title: L("set.beeps"), subtitle: L("set.beepsB"), isOn: $app.settings.marginBeeps)
+                NavRow(icon: "bell.fill", tone: .warn, title: L("set.alarms"), subtitle: L("al.speed")) { alarmOptions }
+                NavRow(icon: "speaker.wave.2.fill", tone: .cyan, title: L("set.voice"), subtitle: L("set.engine")) { voiceOptions }
+                NavRow(icon: "lightbulb.fill", tone: .ok, title: L("set.lights"), subtitle: L("set.sunset")) { lightOptions }
+                NavRow(icon: "scalemass.fill", tone: .violet, title: L("wt.title"), subtitle: L("wt.calib")) { weightOptions }
             }
-
-            RideVoiceOptions()
-            SectionHeader(title: L("set.engine"))
-            Picker(L("set.engine"), selection: Binding(get: { app.settings.engineStyle }, set: { app.settings.engineStyle = $0; app.sound.setEngine(on: app.settings.engineSound, style: $0) })) {
-                ForEach(EngineStyle.allCases, id: \.self) { Text(L("en.\($0.rawValue)")).tag($0) }
-            }
-            .pickerStyle(.segmented)
-
-            SectionHeader(title: L("set.lights"))
-            GroupedList {
-                ToggleRow(icon: "sunset.fill", tone: .warn, title: L("set.sunset"), subtitle: L("set.sunsetB"), isOn: $app.settings.sunsetLight)
-                ToggleRow(icon: "road.lanes.curved.right", title: L("set.tunnel"), subtitle: L("set.tunnelB"), isOn: $app.settings.tunnelLight)
-            }
-
-            SectionHeader(title: L("wt.title"))
-            VStack(alignment: .leading, spacing: 8) {
-                HStack { Text(L("wt.body")).font(.subheadline).foregroundStyle(Theme.fg2); Spacer(); Text("\(nf(app.settings.carriedWeightKg)) kg").font(.num(22)) }
-                Slider(value: $app.settings.carriedWeightKg, in: 0...20, step: 1).tint(Theme.cyan)
-                Button(L("wt.calib")) {
-                    app.settings.emptyCalibrationWhKm = app.battery.whPerKm
-                    app.toast(.ok, "scalemass", L("wt.calibDone"))
-                }
-                .buttonStyle(.gyraSecondary)
-            }
-            .padding(16).pane()
-
             SectionHeader(title: L("set.more"))
             GroupedList {
                 Button {

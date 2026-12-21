@@ -297,22 +297,6 @@ struct MapScreen: View {
             HStack {
                 Text(L("tab.map")).font(.title())
                 Spacer()
-                Button {
-                    layers.insert(.parked)
-                    if let w = app.settings.knownWheels.first(where: { $0.lastLatitude != nil }) {
-                        withAnimation { position = .region(.init(center: .init(latitude: w.lastLatitude!, longitude: w.lastLongitude!), span: .init(latitudeDelta: 0.01, longitudeDelta: 0.01))) }
-                    }
-                } label: { Image(systemName: "mappin.and.ellipse").frame(width: 44, height: 44).pane(22, interactive: true) }
-                .buttonStyle(.plain)
-                .accessibilityLabel(L("map.where"))
-                Button { showRoutes = true } label: { Image(systemName: "point.bottomleft.forward.to.point.topright.scurvepath").frame(width: 44, height: 44).pane(22, interactive: true) }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel(L("rt.title"))
-                // Autonomie jusqu’au centre de la carte (ou jusqu’au bout du parcours suivi).
-                Button { planning = true } label: { Image(systemName: "battery.75percent").frame(width: 44, height: 44).pane(22, interactive: true) }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel(L("rg.title"))
-                // Retrouver les membres du groupe en direct (distance, vitesse, batterie).
                 Button { showGroup = true } label: {
                     Image(systemName: "person.3.fill").frame(width: 44, height: 44).pane(22, interactive: true)
                         .overlay(alignment: .topTrailing) {
@@ -325,40 +309,52 @@ struct MapScreen: View {
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel(L("gm.title"))
-                Button {
-                    if app.account.isSignedIn { layers.insert(.plugs); addingPlace = true }
-                    else { app.toast(.warn, "person.crop.circle.badge.plus", L("chat.needT"), L("pl.needAccount")) }
-                } label: { Image(systemName: "plus").frame(width: 44, height: 44).pane(22, interactive: true) }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel(L("pl.new"))
-            }
-            ScrollView(.horizontal) {
-                HStack(spacing: 8) {
-                    Button { offlineTiles = true } label: {
-                        Label(L("ridePlus.offline"), systemImage: "map.fill").font(.subheadline).padding(.horizontal, 12).frame(height: 36).pane(18)
-                    }.buttonStyle(.plain)
-                    ForEach(MapLayer.allCases) { l in
-                        let on = layers.contains(l)
-                        Button {
-                            if l == .rain { showRadar = true; return }
-                            if on {
-                                layers.remove(l)
-                                if l == .heat { layers.remove(.effort) }
-                            } else { layers.insert(l) }
-                        } label: {
-                            Label(L("ly.\(l.rawValue)"), systemImage: l == .heat && on ? "eye.fill" : l.icon)
-                                .font(.system(size: 13, weight: .medium))
-                                .padding(.horizontal, 14).frame(height: 36)
-                                .foregroundStyle(on ? Color(hex: 0x07080C) : Theme.fg2)
-                                .background { if on { Capsule().fill(Theme.fg) } }
-                                .pane(18, interactive: true)
+                Menu {
+                    Button { offlineTiles = true } label: { Label(L("ridePlus.offline"), systemImage: "map.fill") }
+                    Divider()
+                    Button {
+                        layers.insert(.parked)
+                        let wheels = app.settings.knownWheels
+                        if let w = wheels.first(where: { $0.id == app.currentWheel.id && $0.lastLatitude != nil && $0.lastLongitude != nil }) ?? wheels.first(where: { $0.lastLatitude != nil && $0.lastLongitude != nil }),
+                           let lat = w.lastLatitude, let lon = w.lastLongitude {
+                            withAnimation { position = .region(.init(center: .init(latitude: lat, longitude: lon), span: .init(latitudeDelta: 0.01, longitudeDelta: 0.01))) }
                         }
-                        .buttonStyle(.plain)
-                        .accessibilityAddTraits(on ? .isSelected : [])
-                    }
-                }
+                    } label: { Label(L("map.where"), systemImage: "mappin.and.ellipse") }
+                    Button {
+                        if app.account.isSignedIn { layers.insert(.plugs); addingPlace = true }
+                        else { app.toast(.warn, "person.crop.circle.badge.plus", L("chat.needT"), L("pl.needAccount")) }
+                    } label: { Label(L("pl.new"), systemImage: "plus") }
+                } label: {
+                    Image(systemName: "ellipsis").font(.headline).frame(width: 44, height: 44).pane(16, tint: Theme.cyan)
+                }.accessibilityLabel(L("menu.map"))
             }
-            .scrollIndicators(.hidden)
+            HStack(spacing: 8) {
+                Menu {
+                    ForEach(MapLayer.allCases) { layer in
+                        Button {
+                            if layer == .rain { showRadar = true }
+                            else if layers.contains(layer) {
+                                layers.remove(layer)
+                                if layer == .heat { layers.remove(.effort) }
+                            } else { layers.insert(layer) }
+                        } label: {
+                            Label(L("ly.\(layer.rawValue)"), systemImage: layers.contains(layer) ? "checkmark" : layer.icon)
+                        }
+                        .menuActionDismissBehavior(layer == .rain ? .enabled : .disabled)
+                    }
+                } label: {
+                    Label(L("menu.layers"), systemImage: "square.3.layers.3d")
+                        .padding(.horizontal, 12).frame(minHeight: 44).pane(16)
+                }
+                Button { showRoutes = true } label: {
+                    Label(L("rt.title"), systemImage: "point.topleft.down.to.point.bottomright.curvepath")
+                        .padding(.horizontal, 12).frame(minHeight: 44).pane(16)
+                }
+                Button { planning = true } label: {
+                    Image(systemName: "bolt.batteryblock").frame(width: 48, height: 44).pane(16, tint: Theme.ok)
+                }.accessibilityLabel(L("rg.title"))
+            }
+            .font(.subheadline.weight(.semibold)).foregroundStyle(Theme.fg).buttonStyle(.plain)
             if layers.contains(.effort) {
                 HStack(spacing: 12) {
                     legend(Theme.ok, L("map.lgEasy")); legend(Theme.warn, L("map.lgHard")); legend(Theme.crit, L("map.lgMax"))

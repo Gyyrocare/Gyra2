@@ -1,6 +1,13 @@
 {
   "sourceLanguage": "fr",
   "strings": {
+    "menu.tools": {"localizations": {"fr": {"stringUnit": {"state": "translated", "value": "Connexion et diagnostic"}}, "nl": {"stringUnit": {"state": "translated", "value": "Verbinding en diagnose"}}, "en": {"stringUnit": {"state": "translated", "value": "Connection and diagnostics"}}}},
+    "menu.docs": {"localizations": {"fr": {"stringUnit": {"state": "translated", "value": "Carnet et conformité"}}, "nl": {"stringUnit": {"state": "translated", "value": "Onderhoud en regels"}}, "en": {"stringUnit": {"state": "translated", "value": "Service and compliance"}}}},
+    "menu.layers": {"localizations": {"fr": {"stringUnit": {"state": "translated", "value": "Calques"}}, "nl": {"stringUnit": {"state": "translated", "value": "Kaartlagen"}}, "en": {"stringUnit": {"state": "translated", "value": "Layers"}}}},
+    "menu.map": {"localizations": {"fr": {"stringUnit": {"state": "translated", "value": "Outils de carte"}}, "nl": {"stringUnit": {"state": "translated", "value": "Kaarthulpmiddelen"}}, "en": {"stringUnit": {"state": "translated", "value": "Map tools"}}}},
+    "menu.ride": {"localizations": {"fr": {"stringUnit": {"state": "translated", "value": "Conduite"}}, "nl": {"stringUnit": {"state": "translated", "value": "Rijden"}}, "en": {"stringUnit": {"state": "translated", "value": "Riding"}}}},
+    "menu.service": {"localizations": {"fr": {"stringUnit": {"state": "translated", "value": "Entretien"}}, "nl": {"stringUnit": {"state": "translated", "value": "Onderhoud"}}, "en": {"stringUnit": {"state": "translated", "value": "Maintenance"}}}},
+    "menu.trip": {"localizations": {"fr": {"stringUnit": {"state": "translated", "value": "Outils de trajet"}}, "nl": {"stringUnit": {"state": "translated", "value": "Ritopties"}}, "en": {"stringUnit": {"state": "translated", "value": "Trip tools"}}}},
     "assist.fallRequest": {
       "extractionState": "manual",
       "localizations": {

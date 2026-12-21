@@ -4,6 +4,7 @@ import SwiftUI
 /// arc intérieur de marge de sécurité (100 % − PWM).
 /// `limit` à 0 : roue non bridée, pas de limite affichée et échelle plus large (0–60 km/h ou plus).
 struct SpeedGauge: View {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     var speed: Double
     var gpsSpeed: Double?
     var limit: Double
@@ -41,6 +42,10 @@ struct SpeedGauge: View {
 
     var body: some View {
         ZStack {
+            Circle()
+                .fill(RadialGradient(colors: [Theme.ink3, Theme.ink2, Theme.ink], center: .center, startRadius: 16, endRadius: 132))
+                .overlay(Circle().strokeBorder(Theme.line))
+                .frame(width: 252, height: 252).position(center)
             ticks
             arc(radius: ringR, from: 0, to: 1).stroke(.white.opacity(0.07), style: .init(lineWidth: 14, lineCap: .round))
             if hasLimit {
@@ -48,9 +53,9 @@ struct SpeedGauge: View {
                     .stroke(Theme.red.opacity(0.55), style: .init(lineWidth: 14, dash: [1.6, 2.6]))
             }
             arc(radius: ringR, from: 0, to: min(speed, scaleMax) / scaleMax)
-                .stroke(atLimit ? Theme.fg : Theme.cyan, style: .init(lineWidth: 14, lineCap: .round))
+                .stroke(AngularGradient(colors: atLimit ? [Theme.fg, Theme.fg] : [Color(hex: 0x669EFF), Theme.cyan, Theme.cyan], center: .center, startAngle: .degrees(135), endAngle: .degrees(405)), style: .init(lineWidth: 12, lineCap: .round))
                 .shadow(color: (atLimit ? Color.white : Theme.cyan).opacity(0.55), radius: atLimit ? 14 : 10)
-                .animation(.linear(duration: 0.12), value: speed)
+                .animation(reduceMotion ? nil : .linear(duration: 0.12), value: speed)
             if hasLimit {
                 limitNotch
                 lockBadge
@@ -58,7 +63,7 @@ struct SpeedGauge: View {
             arc(radius: marginR, from: 0, to: 1).stroke(.white.opacity(0.06), style: .init(lineWidth: 5, lineCap: .round))
             arc(radius: marginR, from: 0, to: marginAvailable ? max(0, min(100, margin)) / 100 : 0)
                 .stroke(Theme.margin(margin), style: .init(lineWidth: 5, lineCap: .round))
-                .animation(.smooth(duration: 0.3), value: margin)
+                .animation(reduceMotion ? nil : .smooth(duration: 0.3), value: margin)
             centerReadout
             Pill(text: marginText, tone: !marginAvailable ? .neutral : margin > 40 ? .ok : margin > 20 ? .warn : .crit)
                 .position(x: 160, y: 288)

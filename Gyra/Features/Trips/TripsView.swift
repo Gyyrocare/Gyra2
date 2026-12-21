@@ -13,13 +13,19 @@ struct TripsView: View {
     var body: some View {
         ScreenScroll {
             LargeTitle(title: L("tab.trips"))
-            Picker("", selection: $segment) {
+            Picker(L("tab.trips"), selection: $segment) {
                 Text(L("trips.segTrips")).tag(0)
                 Text(L("trips.segInc")).tag(1)
             }
             .pickerStyle(.segmented)
             if segment == 0 {
-                NavigationLink { RideCalendar(trips: trips) } label: { Label(L("ridePlus.calendar"), systemImage: "calendar") }
+                GroupedList {
+                    NavRow(icon: "calendar", tone: .cyan, title: L("ridePlus.calendar")) { RideCalendar(trips: trips) }
+                    NavRow(icon: "waveform.path.ecg", tone: app.journal.active == nil ? .neutral : .ok,
+                           title: app.journal.active == nil ? "Journal de roue CSV" : "Journal actif · \(app.journal.count) mesures") { JournalView() }
+                }
+                DisclosureGroup(L("menu.trip")) { TripRecordingControls().padding(.top, 10) }
+                    .font(.headline).padding(16).pane()
                 let copies = allTrips.filter { $0.tags.contains("edited") }
                 if !copies.isEmpty {
                     DisclosureGroup(L("ridePlus.copies")) {
@@ -28,10 +34,6 @@ struct TripsView: View {
                         }
                     }
                 }
-                NavigationLink { JournalView() } label: {
-                    Label(app.journal.active == nil ? "Journal de roue CSV" : "Journal actif · \(app.journal.count) mesures", systemImage: "waveform.path.ecg")
-                }
-                TripRecordingControls()
                 tripList
             } else { incidentList }
         }
@@ -57,7 +59,7 @@ struct TripsView: View {
             }
             Chart(w, id: \.day) { d in
                 BarMark(x: .value(L("ridePlus.day"), d.day, unit: .day), y: .value("km", d.km))
-                    .foregroundStyle(Calendar.current.isDateInToday(d.day) ? Theme.red2.gradient : Theme.cyan.gradient)
+                    .foregroundStyle(Calendar.current.isDateInToday(d.day) ? Theme.cyan.gradient : Theme.fg3.opacity(0.55).gradient)
                     .cornerRadius(6)
             }
             .chartXAxis { AxisMarks(values: .stride(by: .day)) { _ in AxisValueLabel(format: .dateTime.weekday(.narrow)) } }

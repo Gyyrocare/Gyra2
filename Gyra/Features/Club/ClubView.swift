@@ -25,26 +25,27 @@ struct ClubView: View {
                 ProfileButton()
             }
             // Tous les onglets visibles, sur deux lignes si besoin (rien de caché à droite).
-            FlowLayout(spacing: 8) {
+            LazyVGrid(columns: [GridItem(.adaptive(minimum: 102), spacing: 8)], spacing: 8) {
                 Group {
                     ForEach([(0, "club.rank", "trophy"), (1, "club.rides", "person.3"), (5, "clb.tab", "person.3.sequence"), (2, "club.troph", "medal"),
                              (3, "club.chat", "bubble.left.and.bubble.right"), (4, "club.ads", "tag")], id: \.0) { i, key, icon in
                         Button { withAnimation(.snappy) { segment = i } } label: {
-                            HStack(spacing: 6) {
-                                Image(systemName: icon)
+                            VStack(spacing: 5) {
+                                Image(systemName: icon).font(.title3)
                                 Text(L(key))
                                 if i == 3, app.chat.dmUnread > 0 {
                                     Text("\(app.chat.dmUnread)").font(.caption2.bold()).foregroundStyle(.white)
                                         .padding(.horizontal, 6).padding(.vertical, 1).background(Theme.red, in: Capsule())
                                 }
                             }
-                            .font(.system(size: 13.5, weight: .semibold))
-                            .padding(.horizontal, 14).frame(height: 36)
-                            .foregroundStyle(segment == i ? Color(hex: 0x07080C) : Theme.fg2)
-                            .background { if segment == i { Capsule().fill(Theme.fg) } }
-                            .pane(18, interactive: true)
+                            .font(.footnote.weight(.semibold))
+                            .multilineTextAlignment(.center)
+                            .padding(6).frame(maxWidth: .infinity, minHeight: 70)
+                            .foregroundStyle(segment == i ? Theme.ink : Theme.fg2)
+                            .background(segment == i ? Theme.cyan : Theme.ink3, in: RoundedRectangle(cornerRadius: 16))
                         }
                         .buttonStyle(.plain)
+                        .accessibilityAddTraits(segment == i ? .isSelected : [])
                     }
                 }
             }

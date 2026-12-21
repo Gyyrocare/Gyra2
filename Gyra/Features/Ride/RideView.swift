@@ -66,16 +66,12 @@ struct RideView: View {
                     connectCard
                 }
                 if app.wheel.state == .demo { controls }
-                HStack {
+                LazyVGrid(columns: [GridItem(.adaptive(minimum: 135), spacing: 10)], spacing: 10) {
                     Button { customizing = true } label: { Label(L("ridePlus.dash"), systemImage: "slider.horizontal.3") }
-                    Spacer()
-                    if quickCockpit {
-                        Button { app.overlay = .handlebar } label: { Image(systemName: "arrow.up.left.and.arrow.down.right") }.accessibilityLabel(L("ridePlus.full"))
-                    }
                     if app.isConnected && quickHorn {
                         Button { app.sound.horn() } label: { Label(L("ridePlus.horn"), systemImage: "speaker.wave.3.fill") }
                     }
-                }.buttonStyle(.bordered).tint(Theme.cyan)
+                }.buttonStyle(.gyraSecondary)
                 if app.wheel.physicalConnection, let id = app.wheel.deviceID, t.speed == 0 {
                     NavigationLink { WheelSetup(id: id).id(id) } label: {
                         Label(L("ridePlus.setupPrefix") + app.currentWheel.displayName, systemImage: "slider.horizontal.3")
@@ -120,7 +116,7 @@ struct RideView: View {
                     BrandMark(size: 30)
                     Circle().trim(from: 0, to: logoHold).stroke(Theme.red, lineWidth: 2.5).rotationEffect(.degrees(-90)).frame(width: 38, height: 38)
                 }
-                Wordmark()
+                ViewThatFits(in: .horizontal) { Wordmark().fixedSize(); Color.clear.frame(width: 0, height: 1) }
             }
             .contentShape(Rectangle())
             .onLongPressGesture(minimumDuration: 2, maximumDistance: 30) {
@@ -135,13 +131,15 @@ struct RideView: View {
                 HStack(spacing: 8) {
                     Circle().fill(statusColor).frame(width: 8, height: 8).shadow(color: statusColor.opacity(0.5), radius: 3)
                     if app.hasWheel {
-                        Text(app.currentWheel.model).font(.system(size: 13, weight: .semibold))
-                        Text(app.currentWheel.brand.displayName).font(.system(size: 12)).foregroundStyle(Theme.fg3)
+                        VStack(alignment: .leading, spacing: 1) {
+                            Text(app.currentWheel.model).font(.subheadline.bold()).lineLimit(1).minimumScaleFactor(0.75)
+                            Text(app.currentWheel.brand.displayName).font(.caption).foregroundStyle(Theme.fg3).lineLimit(1)
+                        }
                     } else {
                         Text(L("ride.connect")).font(.system(size: 13, weight: .semibold))
                     }
                 }
-                .padding(.horizontal, 12).frame(height: 38)
+                .padding(.horizontal, 12).frame(minHeight: 48)
                 .pane(19, interactive: true)
             }
             .buttonStyle(.plain)
@@ -153,11 +151,13 @@ struct RideView: View {
             }
             .buttonStyle(.plain)
             .accessibilityLabel(L("set.voiceOn"))
+            if quickCockpit {
             Button { app.overlay = .handlebar } label: {
                 Image(systemName: "arrow.up.left.and.arrow.down.right").frame(width: 44, height: 44).pane(22, interactive: true)
             }
             .buttonStyle(.plain)
             .accessibilityLabel(L("ride.handlebar"))
+            }
         }
     }
 
