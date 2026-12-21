@@ -1022,3 +1022,40 @@ precondition(photosIndex.match(.leaperkim, "Veteran Sherman S")?.model == "Sherm
 precondition(photosIndex.match(.nosfet, "Aero")?.model == "Aero")
 precondition(BatteryProfile.catalog.filter { photosIndex.match($0.brand, $0.model) != nil }.count == 130)
 print("PASS wheel image catalog")
+
+// Xeno: two parallel 30S packs, each delivered as two pages of 15 cells.
+do {
+    let decoder = VeteranProtocol(brand: .nosfet)
+    var sample = Telemetry()
+    func receive(_ number: Int, _ mv: Int, firmware: Int = 504000) {
+        var frame = [UInt8](repeating: 0, count: 87)
+        frame.replaceSubrange(0..<4, with: [0xDC,0x5A,0x5C,83])
+        frame[4] = 42; frame[5] = 128
+        frame[28] = UInt8(truncatingIfNeeded: firmware >> 8)
+        frame[29] = UInt8(truncatingIfNeeded: firmware)
+        frame[30] = UInt8(truncatingIfNeeded: firmware >> 16)
+        frame[46] = UInt8(number)
+        for i in 0..<15 {
+            frame[53 + 2*i] = UInt8(mv >> 8)
+            frame[54 + 2*i] = UInt8(truncatingIfNeeded: mv)
+        }
+        seal(&frame)
+        check(decoder.feed(Data(frame), into: &sample, cells: 30), "Xeno page")
+    }
+    receive(1,3592); receive(5,3658); receive(2,3663); receive(6,3667)
+    let original = sample
+    check(original.cellPacks == 2 && original.cellVoltages.count == 60, "two Xeno packs")
+    receive(1,3642)
+    check(sample.bms == original.bms && sample.cellDates == original.cellDates, "hold both complete packs during refresh")
+    check(abs((sample.maximumCellGap ?? 0) - 71) < 0.001, "do not replace 71 mV with pack B gap")
+    receive(2,3672)
+    check(abs((sample.maximumCellGap ?? 0) - 30) < 0.001, "publish complete 30 mV refresh")
+    let fresh = sample
+    receive(2,3700); receive(3,3800); receive(5,3700); receive(6,0)
+    check(sample.bms == fresh.bms && sample.cellDates == fresh.cellDates, "ignore duplicate, extra and invalid pages")
+    sample.expirePacks(at: Date().addingTimeInterval(61))
+    check(sample.bms.isEmpty && sample.cellVoltages.isEmpty, "Xeno old measurements expire")
+    receive(1,3650); receive(2,3650, firmware: 504001)
+    check(sample.bms.isEmpty, "no cross-firmware assembly")
+    print("PASS Xeno BMS atomic publication")
+}

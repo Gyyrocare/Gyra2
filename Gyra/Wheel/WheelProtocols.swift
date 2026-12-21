@@ -175,7 +175,13 @@ final class VeteranProtocol: WheelProtocol {
 
     private let header: [UInt8] = [0xDC, 0x5A, 0x5C]
     /// Tensions des cellules par BMS (pack A, pack B), reçues par pages de 15.
-    private var packCells: [[Double]] = [[], []]
+    // Never expose the temporary buffer to the UI, history or imbalance alerts.
+    private struct PackCycle {
+        let start = Date()
+        var next = 1
+        var cells: [Double]
+    }
+    private var cycles: [Int: PackCycle] = [:]
 
     func feed(_ data: Data, into t: inout Telemetry, cells: Int) -> Bool {
         buf += data
@@ -201,7 +207,7 @@ final class VeteranProtocol: WheelProtocol {
             t.totalDistance = Double(f.u32wordSwappedBE(12)) / 1000
             let raw = Int(f[30]) << 16 | f.u16be(28)
             if let previous = t.firmwareCode, previous != raw {
-                packCells = [[], []]
+                cycles.removeAll()
                 t.bms.removeAll()
                 t.cellDates.removeAll()
                 t.cellVoltages = []
@@ -267,28 +273,36 @@ final class VeteranProtocol: WheelProtocol {
         guard [1, 2, 3, 5, 6, 7].contains(page) else { return }
         let pack = page / 4
         let part = page % 4
+        let now = Date()
         if part == 1 {
             let n = Self.identity(t.firmwareCode ?? 0)?.cells ?? Int(f[52])
-            packCells[pack] = (8...42).contains(n) ? Array(repeating: 0, count: n) : []
+            cycles[pack] = nil
+            guard (8...42).contains(n) else { return }
+            cycles[pack] = PackCycle(cells: Array(repeating: 0, count: n))
         }
+        // Consume once. A duplicate tail, an extra page on 30S or a broken
+        // sequence must never refresh the age of a previous measurement.
+        guard var cycle = cycles.removeValue(forKey: pack), cycle.next == part,
+              (0...10).contains(now.timeIntervalSince(cycle.start)) else { return }
         let base = (part - 1) * 15
         let offset = part == 3 ? 59 : 53
-        let length = min(15, max(0, packCells[pack].count - base))
-        guard offset + 2 * length <= total - 4 else {
+        let length = min(15, cycle.cells.count - base)
+        guard length > 0, offset + 2 * length <= total - 4 else {
             stats.rejected += 1
-            t.bms.removeValue(forKey: pack)
-            packCells[pack] = []
-            t.cellVoltages = t.bms.keys.sorted().flatMap { t.bms[$0] ?? [] }
-            t.cellPacks = t.bms.count
             return
         }
         for k in 0..<length {
             let mv = f.u16be(offset + 2 * k)
-            packCells[pack][base + k] = (2001...4499).contains(mv) ? Double(mv) / 1000 : 0
+            guard (2001...4499).contains(mv) else { stats.rejected += 1; return }
+            cycle.cells[base + k] = Double(mv) / 1000
         }
-        let values = packCells[pack]
-        t.bms[pack] = values.isEmpty || values.contains(0) ? nil : values
-        t.cellDates[pack] = t.bms[pack] == nil ? nil : Date()
+        if base + length < cycle.cells.count {
+            cycle.next += 1
+            cycles[pack] = cycle
+            return
+        }
+        t.bms[pack] = cycle.cells
+        t.cellDates[pack] = now
         let full = t.bms.keys.sorted().compactMap { t.bms[$0] }
         t.cellVoltages = full.flatMap { $0 }
         t.cellPacks = full.count

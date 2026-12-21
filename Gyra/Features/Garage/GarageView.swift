@@ -310,6 +310,10 @@ struct CellsView: View {
                         VStack(alignment: .leading, spacing: 8) {
                             Text("Pack \(id + 1) • \(values.count)S • Σ \(nf(values.reduce(0, +), 2)) V").font(.headline)
                             Text("\(nf(low, 3)) – \(nf(high, 3)) V • Δ \(nf((high - low) * 1000)) mV")
+                            if let stamp = app.telemetry.cellDates[id] {
+                                Text("Relevé complet · " + stamp.formatted(date: .omitted, time: .standard))
+                                    .font(.caption.monospacedDigit()).foregroundStyle(Theme.fg2)
+                            }
                             LazyVGrid(columns: [GridItem(.adaptive(minimum: 88))]) {
                                 ForEach(values.indices, id: \.self) { i in
                                     Text("\(i + 1) · \(nf(values[i], 3)) V").font(.caption.monospacedDigit())

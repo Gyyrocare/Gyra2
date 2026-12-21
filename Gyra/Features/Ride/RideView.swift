@@ -820,6 +820,32 @@ private struct P6ExteriorPanel: View {
     }
 }
 
+private struct VeteranReadings: View {
+    let t: Telemetry
+    var body: some View {
+        let angle = t.tiltReceived.flatMap { stamp -> Double? in
+            guard (0...15).contains(Date().timeIntervalSince(stamp)) else { return nil }
+            return t.pedalTiltDegrees
+        }
+        VStack(alignment: .leading, spacing: 8) {
+            Divider()
+            Label("Pédales · lecture seule", systemImage: "lock.fill").font(.subheadline.bold())
+            LabeledContent("Inclinaison", value: angle.map { nf($0, 2) + "°" } ?? "En attente")
+            if let mode = t.pedals { LabeledContent("Dureté", value: L("ped.\(mode.rawValue)")) }
+            if let s = t.veteranSettings, (0...15).contains(Date().timeIntervalSince(s.received)) {
+                if let level = s.sensitivity { LabeledContent("Sensibilité", value: "\(level) %") }
+                if let level = s.dip { LabeledContent("Compensation", value: "\(level) %") }
+                if let level = s.assist { LabeledContent("Assistance dynamique", value: "\(level) %") }
+                if let pwm = s.pwmThreshold { LabeledContent("Seuil PWM", value: "\(pwm) %") }
+            }
+            if let stamp = t.lateralReceived, (0...15).contains(Date().timeIntervalSince(stamp)),
+               let cutoff = t.lateralCutoff { LabeledContent("Coupure latérale", value: "\(cutoff)°") }
+            Text("Gyra ne sait pas encore envoyer ces réglages pour ce contrôleur. Utilise l’application constructeur pour les modifier.")
+                .font(.caption).foregroundStyle(Theme.fg2)
+        }.font(.subheadline)
+    }
+}
+
 private struct VeteranPanel: View {
     @Environment(AppState.self) private var app
     let settings: VeteranSettings
@@ -851,13 +877,15 @@ private struct VeteranPanel: View {
                 propose(.veteran(s.firmware, .brightness($0)))
             }.disabled(!enabled)
         }
+        VeteranReadings(t: w.telemetry)
         DisclosureGroup("Données de la roue") {
             VStack(spacing: 8) {
                 LabeledContent("Code firmware", value: String(s.firmware))
+                LabeledContent("Écriture Bluetooth", value: "\(w.veteranWriteLimit) octets")
                 if let mode = s.display { LabeledContent("Unité de l’écran", value: mode == 0 ? "km/h" : "mph") }
                 if let level = s.beeper, w.veteranWriteLimit < 28 { LabeledContent("Volume des bips", value: "\(level) %") }
-                if s.beeper != nil && w.veteranWriteLimit < 28 { Text("Le canal est trop court pour modifier les bips.").font(.caption) }
-                if w.veteranWriteLimit < 23 { Text("Le canal est trop court pour modifier les unités.").font(.caption) }
+                if s.beeper != nil && w.veteranWriteLimit < 28 { Text("La commande des bips nécessite 28 octets.").font(.caption) }
+                if w.veteranWriteLimit < 23 { Text("La commande des unités nécessite 23 octets.").font(.caption) }
             }.font(.footnote).padding(.top, 8)
         }.font(.subheadline)
     }
@@ -980,7 +1008,8 @@ struct WheelSetup: View {
                         VStack(alignment: .leading, spacing: 6) {
                             Label(app.wheel.telemetry.controllerModel ?? "Réglages de la roue", systemImage: "slider.horizontal.3")
                                 .font(.headline)
-                            Text("En attente de la page de réglages du contrôleur. Si elle reste absente, ce firmware est en lecture seule.").font(.caption)
+                            VeteranReadings(t: w.telemetry)
+                            Text("Commandes indisponibles. Gyra attend les réglages du contrôleur et un canal Bluetooth compatible.").font(.caption)
                             Text("Bridage non appliqué par Gyra").font(.caption).foregroundStyle(Theme.warn)
                         }.padding(16).pane()
                     } else if app.wheel.profile == .inMotionV1 {

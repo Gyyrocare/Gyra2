@@ -10,7 +10,13 @@ struct PackComparison: View {
             VStack(alignment: .leading, spacing: 8) {
                 ForEach(keys, id: \.self) { key in
                     let cells = (t.bms[key] ?? []).filter { $0 > 0 }
-                    Text("Pack \(key + 1)").font(.headline)
+                    HStack {
+                        Text("Pack \(key + 1)").font(.headline)
+                        Spacer()
+                        if let stamp = t.cellDates[key] {
+                            Text(stamp, style: .time).font(.caption.monospacedDigit()).foregroundStyle(Theme.fg2)
+                        }
+                    }
                     if cells.count > 1, let low = cells.min(), let high = cells.max() {
                         LabeledContent("Cellules", value: "\(nf(low, 3)) – \(nf(high, 3)) V")
                         LabeledContent("Écart", value: "\(nf((high - low) * 1000)) mV")
