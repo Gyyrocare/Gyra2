@@ -887,12 +887,16 @@ private struct NosfetAngleGuide: View {
                    let marked = Double(parts[1]), marked.isFinite, (0...Date().timeIntervalSince1970).contains(marked) {
                     LabeledContent("Référence", value: nf(original, 2) + "°")
                     LabeledContent("Mémorisée le", value: Date(timeIntervalSince1970: marked).formatted(date: .abbreviated, time: .shortened))
-                    if reading.canRecord, let stamp = reading.stamp, stamp.timeIntervalSince1970 > marked, let angle = reading.angle {
+                    if reading.canRecord, let first = reading.earlierReading, first.timeIntervalSince1970 > marked, let angle = reading.angle {
                         LabeledContent("Variation mesurée", value: nf(angle - original, 2) + "°")
                     } else { Text("En attente d’une nouvelle lecture…") }
                 }
+                if !reading.canRecord {
+                    Text("En attente de deux lectures identiques à l’arrêt.").foregroundStyle(Theme.fg2)
+                }
                 Button(saved.isEmpty ? "Mémoriser l’angle" : "Actualiser la référence") {
-                    if reading.canRecord, let value = reading.angle {
+                    if reading.canRecord, let value = reading.angle, let stamp = reading.stamp,
+                       (0...15).contains(Date().timeIntervalSince(stamp)) {
                         saved = String(value) + "|" + String(Date().timeIntervalSince1970)
                     }
                 }.buttonStyle(.bordered).disabled(!reading.canRecord)
@@ -922,7 +926,7 @@ private struct VeteranReadings: View {
             if let s = t.veteranSettings, (0...15).contains(Date().timeIntervalSince(s.received)) {
                 if s.continuousHardness == nil, let level = s.sensitivity { LabeledContent("Sensibilité", value: "\(level) %") }
                 if let speed = s.stopSpeedKmh { LabeledContent("Seuil de vitesse", value: "\(speed) km/h") }
-                if let volts = s.chargeLimitV { LabeledContent("Limite de charge", value: nf(volts, 1) + " V") }
+                if app.wheel.profile != .nosfet, let volts = s.chargeLimitV { LabeledContent("Limite de charge", value: nf(volts, 1) + " V") }
                 if let alarm = s.brakeAlarmPercent { LabeledContent("Alarme de surtension au freinage", value: "\(alarm) %") }
                 if let level = s.dip { LabeledContent(app.wheel.profile == .veteran ? "Réduction à l’accélération" : "Compensation", value: "\(level) %") }
                 if let level = s.assist { LabeledContent("Assistance dynamique", value: "\(level) %") }
@@ -951,6 +955,7 @@ private struct NosfetDetails: View {
             VStack(spacing: 8) {
                 if let speed = t.controllerSpeedAlarm { LabeledContent("Alarme de vitesse", value: nf(speed, 1) + " km/h") }
                 if let speed = t.reportedLimit { LabeledContent("Limite signalée", value: nf(speed, 1) + " km/h") }
+                if let low = settings?.nosfetLowSpeed { LabeledContent("Mode basse vitesse", value: low ? "Activé" : "Désactivé") }
                 if let high = settings?.highSpeedMode { LabeledContent("Haute vitesse", value: high ? "Activée" : "Désactivée") }
                 if let transport = settings?.transport { LabeledContent("Transport", value: transport ? "Activé" : "Désactivé") }
                 if let pwm = settings?.pwmThreshold { LabeledContent("Marge au seuil PWM", value: "\(100 - pwm) %") }
@@ -960,6 +965,13 @@ private struct NosfetDetails: View {
         DisclosureGroup("Batterie et alimentation") {
             VStack(spacing: 8) {
                 LabeledContent("Tension mesurée", value: nf(t.voltage, 2) + " V")
+                if let correction = settings?.nosfetVoltageCorrectionPercent {
+                    LabeledContent("Correction du contrôleur", value: nf(correction, 1) + " %")
+                }
+                if let volts = settings?.chargeLimitV {
+                    LabeledContent("Limite de charge indiquée", value: nf(volts, 1) + " V")
+                    Text("Cette valeur ne modifie pas le calcul d’autonomie de Gyra.").font(.caption).foregroundStyle(Theme.fg2)
+                }
                 LabeledContent("Courant de phase", value: nf(t.phaseCurrent, 1) + " A")
                 PackComparison(t: t)
                 NavigationLink { CellsView() } label: { Label("Détail des cellules", systemImage: "battery.75percent") }

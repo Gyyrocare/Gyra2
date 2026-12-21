@@ -1132,6 +1132,10 @@ do {
         t.controllerModel = name; t.firmwareCode = code
         t.tiltReceived = instant; t.pedalTiltDegrees = -1.25
         t.voltage = 120; t.sampleReceived = true; t.timestamp = instant
+        let prior = NosfetStoppedTilt(hundredths: -125, at: instant.addingTimeInterval(-1), prior: nil)
+        t.nosfetStoppedTilt = prior
+        check(NosfetAngleReading(t, device: id, now: instant)?.canRecord == false, "single reading is not a reference")
+        t.nosfetStoppedTilt = NosfetStoppedTilt(hundredths: -125, at: instant, prior: prior)
         let first = NosfetAngleReading(t, device: id, now: instant)!
         check(first.model == name && first.angle == -1.25 && first.canRecord, "NOSFET angle reference")
         check(NosfetAngleReading(t, device: UUID(), now: instant)?.storageKey != first.storageKey, "distinct devices")
@@ -1426,4 +1430,58 @@ do {
     let complete = try recordedPack(9900)
     let late = try recordedPack(11000)
     check(complete.bms[0]?.count == 30 && late.bms.isEmpty && late.packReception[0]?.issue == .timeout, "NOSFET recorded pack timing")
+}
+
+do {
+    for code in [501001,502001,503001,504005] {
+        var f = [UInt8](repeating: 128, count: 87)
+        f[46] = 8
+        func snapshot() -> VeteranSettings {
+            VeteranSettings(Bytes(f), firmware: code, brand: .nosfet)!
+        }
+        let empty = snapshot()
+        check(empty.nosfetLowSpeed == nil && empty.nosfetVoltageCorrectionPercent == nil && empty.chargeLimitV == nil, "NOSFET unavailable settings")
+        f[59] = 251; f[60] = 1
+        f[64] = code == 501001 ? 62 : 60
+        f[65] = code == 501001 ? 145 : 120
+        let full = snapshot()
+        check(full.chargeLimitV == (code == 501001 ? 151.2 : 126.0), "model-specific NOSFET charge base")
+        check(full.nosfetVoltageCorrectionPercent == -0.5 && full.nosfetLowSpeed == true, "signed voltage correction and low-speed flag")
+        f[64] += 1; f[60] = 2; f[59] = 16
+        let invalid = snapshot()
+        check(invalid.chargeLimitV == nil && invalid.nosfetVoltageCorrectionPercent == nil && invalid.nosfetLowSpeed == nil, "invalid values suppressed")
+        f[64] = 0; f[65] = 128
+        check(snapshot().chargeLimitV == nil, "no inferred base voltage")
+    }
+}
+
+do {
+    let decoder = VeteranProtocol(brand: .nosfet)
+    var sample = Telemetry()
+    var bytes = [UInt8](repeating: 0, count: 87)
+    bytes.replaceSubrange(0..<4, with: [220,90,92,83])
+    let code = 504005
+    bytes[4] = 45; bytes[28] = UInt8(truncatingIfNeeded: code >> 8)
+    bytes[29] = UInt8(truncatingIfNeeded: code)
+    bytes[30] = UInt8(truncatingIfNeeded: code >> 16)
+    func measure(_ second: Int, tilt: Int = 0, moving: Bool = false) {
+        decoder.recordedPackTime = instant.addingTimeInterval(Double(second))
+        bytes[7] = moving ? 5 : 0
+        bytes[67] = UInt8(truncatingIfNeeded: tilt >> 8)
+        bytes[68] = UInt8(truncatingIfNeeded: tilt)
+        seal(&bytes)
+        _ = decoder.feed(Data(bytes), into: &sample, cells: 30)
+    }
+    measure(0); measure(0)
+    check(sample.nosfetStoppedTilt?.previous == nil, "duplicate tilt timestamp")
+    measure(1)
+    check(sample.nosfetStoppedTilt?.previous == instant, "stable tilt pair")
+    measure(2, moving: true); measure(3)
+    check(sample.nosfetStoppedTilt?.previous == nil, "motion resets reference")
+    measure(4, tilt: -50)
+    check(sample.nosfetStoppedTilt?.previous == nil, "changed angle needs fresh pair")
+    measure(21, tilt: -50)
+    check(sample.nosfetStoppedTilt?.previous == nil, "stale tilt pair")
+    measure(22, tilt: 801)
+    check(sample.nosfetStoppedTilt == nil && sample.pedalTiltDegrees == nil, "out of range tilt clears pair")
 }

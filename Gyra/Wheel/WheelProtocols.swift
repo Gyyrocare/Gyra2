@@ -67,6 +67,23 @@ struct VeteranWriteOptions {
     }
 }
 
+/// A pair must span two separate notifications while stationary.
+struct NosfetStoppedTilt: Equatable {
+    let hundredths: Int
+    let time: Date
+    let previous: Date?
+
+    init?(hundredths: Int, at now: Date, prior: NosfetStoppedTilt?) {
+        guard (-800...800).contains(hundredths) else { return nil }
+        self.hundredths = hundredths
+        time = now
+        if let prior, prior.hundredths == hundredths,
+           now > prior.time, now.timeIntervalSince(prior.time) <= 15 {
+            previous = prior.time
+        } else { previous = nil }
+    }
+}
+
 /// Keep angle references local to one peripheral and one firmware revision.
 struct NosfetAngleReading {
     let model: String
@@ -74,6 +91,7 @@ struct NosfetAngleReading {
     let angle: Double?
     let stamp: Date?
     let canRecord: Bool
+    let earlierReading: Date?
 
     init?(_ t: Telemetry, device: UUID, now: Date) {
         guard let code = t.firmwareCode, (501...504).contains(code / 1000),
@@ -85,7 +103,11 @@ struct NosfetAngleReading {
            let value = t.pedalTiltDegrees, (-8...8).contains(value) {
             angle = value
         } else { angle = nil }
-        canRecord = angle != nil && t.sampleReceived && t.voltage > 0 && t.speed == 0 &&
+        if let pair = t.nosfetStoppedTilt, let stamp, let angle, pair.time == stamp,
+           Double(pair.hundredths) / 100 == angle {
+            earlierReading = pair.previous
+        } else { earlierReading = nil }
+        canRecord = earlierReading != nil && t.sampleReceived && t.voltage > 0 && t.speed == 0 &&
             t.errorCode == nil && (0...1).contains(now.timeIntervalSince(t.timestamp))
     }
 }
@@ -113,6 +135,8 @@ struct VeteranSettings: Equatable {
     let dip: Int?
     let stopSpeedKmh: Int?
     let chargeLimitV: Double?
+    let nosfetLowSpeed: Bool?
+    let nosfetVoltageCorrectionPercent: Double?
     let brakeAlarmPercent: Int?
 
     init?(_ f: Bytes, firmware: Int, brand: WheelBrand) {
@@ -136,11 +160,18 @@ struct VeteranSettings: Equatable {
         let lk = brand == .leaperkim
         stopSpeedKmh = lk && (10...120).contains(f[52]) ? Int(f[52]) : nil
         // Do not infer a base voltage when the controller returns 0x80.
-        if lk, f[64] <= 120, f[65] != 128, f[65] > 0,
+        let nf = brand == .nosfet && firmware % 100 != 0
+        nosfetLowSpeed = nf && f[60] <= 1 ? f[60] == 1 : nil
+        let trim = Int(Int8(bitPattern: f[59]))
+        nosfetVoltageCorrectionPercent = nf && (-15...15).contains(trim) ? Double(trim) / 10 : nil
+        // NOSFET reports a whole-volt base and a decivolt offset. Use only
+        // the reported base. This display value never alters the battery profile.
+        if (lk || nf), f[64] <= 120, f[65] != 128, f[65] > 0,
            let cells = VeteranProtocol.identity(firmware)?.cells {
             let volts = Double(f[65]) + Double(f[64]) / 10
             let cell = volts / Double(cells)
-            chargeLimitV = (3.5...4.25).contains(cell) ? volts : nil
+            let plausible = nf ? (3.5...4.2).contains(cell) : (3.5...4.25).contains(cell)
+            chargeLimitV = plausible ? volts : nil
         } else { chargeLimitV = nil }
         brakeAlarmPercent = lk && f.count >= 74 && (80...125).contains(f[69]) ? Int(f[69]) : nil
     }
@@ -253,6 +284,7 @@ final class VeteranProtocol: WheelProtocol {
     func feed(_ data: Data, into t: inout Telemetry, cells: Int) -> Bool {
         buf += data
         var updated = false
+        let notificationTime = recordedPackTime ?? Date()
         while true {
             guard let h = buf.firstIndex(of: header) else { buf = Array(buf.suffix(2)); break }
             if h > 0 { buf.removeFirst(h) }
@@ -273,6 +305,9 @@ final class VeteranProtocol: WheelProtocol {
             t.tripDistance = Double(f.u32wordSwappedBE(8)) / 1000
             t.totalDistance = Double(f.u32wordSwappedBE(12)) / 1000
             let raw = Int(f[30]) << 16 | f.u16be(28)
+            if t.firmwareCode != raw || total < 51 || t.voltage <= 0 || t.speed != 0 || t.errorCode != nil {
+                t.nosfetStoppedTilt = nil
+            }
             if let previous = t.firmwareCode, previous != raw {
                 cycles.removeAll()
                 t.packReception.removeAll()
@@ -301,7 +336,11 @@ final class VeteranProtocol: WheelProtocol {
                 } else if (f[46] == 0 || f[46] == 4), total >= 73 {
                     let hundredths = f.s16be(67)
                     t.pedalTiltDegrees = (-800...800).contains(hundredths) ? Double(hundredths) / 100 : nil
-                    t.tiltReceived = .now
+                    let measured = notificationTime
+                    t.tiltReceived = measured
+                    if brand == .nosfet, (501...504).contains(raw / 1000), t.speed == 0, t.errorCode == nil {
+                        t.nosfetStoppedTilt = NosfetStoppedTilt(hundredths: hundredths, at: measured, prior: t.nosfetStoppedTilt)
+                    }
                 }
             }
             if total >= 51, t.voltage > 0, f[46] == 8 {

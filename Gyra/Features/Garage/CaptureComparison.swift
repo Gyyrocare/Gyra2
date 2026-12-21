@@ -60,6 +60,10 @@ struct ControllerReadings {
             if let light = s.light { rows.append(("Phare", light ? "Allumé" : "Éteint")) }
             if let level = s.beeper { rows.append(("Volume des bips", "\(level) %")) }
             if let level = s.brightness { rows.append(("Rétroéclairage", "\(level) %")) }
+            if let low = s.nosfetLowSpeed { rows.append(("Mode basse vitesse", low ? "Actif" : "Inactif")) }
+            if let correction = s.nosfetVoltageCorrectionPercent {
+                rows.append(("Correction de tension", nf(correction, 1) + " %"))
+            }
             if let active = s.highSpeedMode { rows.append(("Mode haute vitesse", active ? "Actif" : "Inactif")) }
             if let active = s.transport { rows.append(("Transport", active ? "Actif" : "Inactif")) }
             if let pwm = s.pwmThreshold {

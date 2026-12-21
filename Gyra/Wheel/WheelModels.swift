@@ -220,6 +220,7 @@ struct Telemetry: Equatable {
     var pedalTiltDegrees: Double?
     var lateralReceived: Date?
     var tiltReceived: Date?
+    var nosfetStoppedTilt: NosfetStoppedTilt?
     var packStatus: [Int: KSPackStatus] = [:]
     var controllerSpeedAlarm: Double?
     var veteranSettings: VeteranSettings?
