@@ -81,6 +81,16 @@ struct PackComparison: View {
         PackReceptionView(t: t)
         if !keys.isEmpty {
             VStack(alignment: .leading, spacing: 8) {
+                if let delta = t.ksPackDifference {
+                    Label("Comparaison des packs KingSong", systemImage: "battery.100").font(.headline)
+                    LabeledContent("Écart de tension", value: nf(delta.volts, 2) + " V")
+                    if let points = delta.chargePoints {
+                        LabeledContent("Écart de charge", value: "\(points) pt")
+                    }
+                    Divider()
+                } else if t.packStatus.count == 2 {
+                    Text("Relevés KingSong trop éloignés pour comparer les packs.").font(.caption).foregroundStyle(Theme.fg2)
+                }
                 ForEach(keys, id: \.self) { key in
                     let cells = (t.bms[key] ?? []).filter { $0 > 0 }
                     HStack {
@@ -111,7 +121,7 @@ struct PackComparison: View {
                     if let sensors = t.packTemperatures[key], let maxTemp = sensors.max() {
                         DisclosureGroup("Température maximale · " + nf(maxTemp, 1) + " °C") {
                             ForEach(sensors.indices, id: \.self) { i in
-                                LabeledContent("Sonde \(i + 1)", value: nf(sensors[i], 1) + " °C")
+                                LabeledContent("Sonde \(t.probeNumber(pack: key, index: i))", value: nf(sensors[i], 1) + " °C")
                             }
                         }
                     }

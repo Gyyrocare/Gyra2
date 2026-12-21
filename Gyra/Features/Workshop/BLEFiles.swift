@@ -63,7 +63,9 @@ struct BLEStatus: View {
             }
             if let cycles = t.packCycles[id] { LabeledContent("Cycles " + pack, value: String(cycles)) }
             if let values = t.packTemperatures[id], !values.isEmpty {
-                LabeledContent("Sondes " + pack + " (°C)", value: values.map { nf($0, 1) }.joined(separator: " / "))
+                LabeledContent("Sondes " + pack + " (°C)", value: values.indices.map { index in
+                    "n° \(t.probeNumber(pack: id, index: index)) · " + nf(values[index], 1)
+                }.joined(separator: " / "))
             }
         }
         if w.stale { Text("Télémétrie périmée").foregroundStyle(Theme.warn) }

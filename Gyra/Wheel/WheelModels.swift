@@ -242,6 +242,20 @@ struct Telemetry: Equatable {
     var firmwareVersion: String?
     var packCycles: [Int: Int] = [:]
     var packTemperatures: [Int: [Double]] = [:]
+    var ksProbeNumbers: [Int: [Int]] = [:]
+
+    func probeNumber(pack: Int, index: Int) -> Int {
+        guard let numbers = ksProbeNumbers[pack], numbers.indices.contains(index) else { return index + 1 }
+        return numbers[index]
+    }
+
+    var ksPackDifference: (volts: Double, chargePoints: Int?)? {
+        guard let a = packStatus[0], let b = packStatus[1],
+              let first = packInfoDates[0], let second = packInfoDates[1],
+              abs(first.timeIntervalSince(second)) <= 10 else { return nil }
+        let points = a.charge.flatMap { left in b.charge.map { abs(left - $0) } }
+        return (abs(a.voltage - b.voltage), points)
+    }
     var packCurrentMagnitude: [Int: Double] = [:]
     var packCurrentDate: Date?
     // No unit is assumed for NOSFET thermal samples. Do not mix them into
@@ -304,6 +318,7 @@ struct Telemetry: Equatable {
             packStatus[id] = nil; packCycles[id] = nil; packInfoDates[id] = nil
         }
         for id in temperatureDates.filter({ stale($0.value) }).keys {
+            ksProbeNumbers[id] = nil
             packTemperatures[id] = nil; nosfetRawProbes[id] = nil; temperatureDates[id] = nil
         }
     }

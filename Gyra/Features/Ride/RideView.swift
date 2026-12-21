@@ -619,26 +619,48 @@ struct RideHeadlight: View {
         if w.physicalConnection, let id = w.deviceID,
            w.profile == .nosfet || w.profile == .veteran || w.showsV2Controls ||
            w.profile == .inMotionV1 || w.showsBegodeControls || (w.showsKSControls && w.telemetry.ksHeadlight != nil) {
-            let action = w.headlightSwitch
-            let ready = action.map { w.canSwitch($0) } ?? false
-            let on = action?.switchesOff == true
-            let title = w.lightingBusy ? "Envoi en cours…" : (ready ? (on ? "Éteindre le phare" : "Allumer le phare") : "Phare indisponible")
-            Button {
-                guard let action, w.deviceID == id, w.headlightSwitch == action, w.canSwitch(action) else { return }
-                w.applyManual(action, for: id)
-            } label: {
-                HStack(spacing: 12) {
-                    Image(systemName: on && ready ? "headlight.high.beam.fill" : "headlight.high.beam")
-                    Text(title).font(.headline)
-                    if w.lightingBusy { ProgressView().controlSize(.small) }
+            if w.showsKSControls, let lamp = w.telemetry.ksHeadlight, lamp.mode == .automatic {
+                VStack(spacing: 4) {
+                    Text(w.lightingBusy ? "Envoi en cours…" : "Phare automatique · passer en manuel")
+                        .font(.caption)
+                    HStack {
+                        ForEach([KSHeadlight.on, .off], id: \.self) { mode in
+                            let request = WheelManualAction.ksHeadlight(mode, lamp.voiceByte)
+                            Button {
+                                guard w.deviceID == id, w.telemetry.ksHeadlight?.mode == .automatic,
+                                      w.canSwitch(request) else { return }
+                                w.applyManual(request, for: id)
+                            } label: {
+                                Text(mode == .on ? "Allumer" : "Éteindre")
+                                    .font(.headline).frame(maxWidth: .infinity, minHeight: 44)
+                            }
+                            .buttonStyle(.bordered)
+                            .disabled(!w.canSwitch(request))
+                        }
+                    }
+                }.padding(.horizontal, 16).padding(.vertical, 4)
+            } else {
+                let action = w.headlightSwitch
+                let ready = action.map { w.canSwitch($0) } ?? false
+                let on = action?.switchesOff == true
+                let title = w.lightingBusy ? "Envoi en cours…" : (ready ? (on ? "Éteindre le phare" : "Allumer le phare") : "Phare indisponible")
+                Button {
+                    guard let action, w.deviceID == id, w.headlightSwitch == action, w.canSwitch(action) else { return }
+                    w.applyManual(action, for: id)
+                } label: {
+                    HStack(spacing: 12) {
+                        Image(systemName: on && ready ? "headlight.high.beam.fill" : "headlight.high.beam")
+                        Text(title).font(.headline)
+                        if w.lightingBusy { ProgressView().controlSize(.small) }
+                    }
+                    .foregroundStyle(ready ? (on ? Theme.ink : Theme.cyan) : Theme.fg2)
+                    .frame(maxWidth: .infinity, minHeight: 52)
+                    .background(ready && on ? Theme.cyan : Theme.ink3, in: RoundedRectangle(cornerRadius: 16))
                 }
-                .foregroundStyle(ready ? (on ? Theme.ink : Theme.cyan) : Theme.fg2)
-                .frame(maxWidth: .infinity, minHeight: 52)
-                .background(ready && on ? Theme.cyan : Theme.ink3, in: RoundedRectangle(cornerRadius: 16))
+                .buttonStyle(.plain)
+                .disabled(!ready)
+                .padding(.horizontal, 16).padding(.vertical, 4)
             }
-            .buttonStyle(.plain)
-            .disabled(!ready)
-            .padding(.horizontal, 16).padding(.vertical, 4)
         }
     }
 }

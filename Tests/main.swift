@@ -427,6 +427,15 @@ check(ksReader.decorationPacket(.spectra, enabled: false, sample: ksLive) == ksF
 check(ksReader.pollFrames() == [ksFrame(0x5B)], "KS palette request")
 ksReader.didSend(ksFrame(0x5B), at: .now)
 var ksB9 = ksFrame(0xB9)
+ksB9[10] = 20
+for voice: UInt8 in [0,1] {
+    ksB9[11] = voice
+    _ = ksReader.feed(ksB9, into: &ksLive, cells: 20)
+    for mode in [KSHeadlight.on, .off] {
+        check(ksReader.headlightPacket(mode, preserving: voice, sample: ksLive) == ksFrame(0x73, [mode.rawValue,voice]), "KS automatic to manual keeps voice")
+    }
+    check(ksReader.headlightPacket(.on, preserving: 1 - voice, sample: ksLive) == nil, "KS reject stale voice in automatic mode")
+}
 ksB9[10] = 18
 ksB9[11] = 0
 _ = ksReader.feed(ksB9, into: &ksLive, cells: 20)
@@ -510,6 +519,29 @@ pageB[8] = 0
 pageB[9] = 0
 _ = ksReader.feed(pageB, into: &ksPacks, cells: 20)
 check(ksPacks.packStatus[1]?.charge == nil && ksPacks.packStatus[0]?.charge == 50, "independent packs, no division by zero")
+
+do {
+    let decoder = KingsongProtocol()
+    let time = Date(timeIntervalSinceReferenceDate: 700)
+    var sample = Telemetry()
+    var second = pageA
+    second[16] = 0xF2
+    second[2] = 0x9E // 83.50 V
+    second[6] = 0xB0; second[7] = 4 // 1200 / 2000
+    _ = decoder.feed(pageA, into: &sample, cells: 20, at: time)
+    _ = decoder.feed(second, into: &sample, cells: 20, at: time.addingTimeInterval(10))
+    check(sample.ksPackDifference?.volts == 0.5 && sample.ksPackDifference?.chargePoints == 10, "KS simultaneous packs")
+    _ = decoder.feed(second, into: &sample, cells: 20, at: time.addingTimeInterval(11))
+    check(sample.ksPackDifference == nil, "KS reject asynchronous comparison")
+    var probes = ksFrame(0xF2, [0,0, 0xA4,0x0B, 0,0, 0xAE,0x0B])
+    probes[17] = 1
+    _ = decoder.feed(probes, into: &sample, cells: 20, at: time.addingTimeInterval(12))
+    check(sample.packTemperatures[1] == [25,26] && sample.ksProbeNumbers[1] == [2,4], "KS preserve sparse sensor numbers")
+    check(sample.probeNumber(pack: 1, index: 1) == 4, "KS displayed probe number")
+    sample.expirePacks(at: time.addingTimeInterval(73))
+    check(sample.ksProbeNumbers.isEmpty && sample.packTemperatures.isEmpty, "KS expire probe labels")
+    check(ksPacks.ksPackDifference?.chargePoints == nil, "KS missing capacity is not zero charge")
+}
 
 func ksReplay(_ delay: Int) throws -> Telemetry {
     func recorded(_ t: Int, _ direction: String, _ bytes: Data) -> BLERecording.Frame {

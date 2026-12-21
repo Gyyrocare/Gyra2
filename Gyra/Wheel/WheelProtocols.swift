@@ -930,6 +930,7 @@ final class KingsongProtocol: WheelProtocol {
                     t.packCycles.removeAll()
                     t.temperatureDates.removeAll()
                     t.packTemperatures.removeAll()
+                    t.ksProbeNumbers.removeAll()
                 }
                 if !known || model != t.controllerModel || version != t.firmwareVersion {
                     outputReceived = nil
@@ -974,8 +975,10 @@ final class KingsongProtocol: WheelProtocol {
                     t.packCycles[pack] = cycles >= 0 ? cycles : nil
                 case 1:
                     let values = (0..<6).map { Double(f.s16le(2 + 2 * $0) - 2730) / 10 }
-                    t.temperatureDates[pack] = now
-                    t.packTemperatures[pack] = values.filter { (-50...125).contains($0) }
+                    let valid = values.indices.filter { (-50...125).contains(values[$0]) }
+                    t.temperatureDates[pack] = valid.isEmpty ? nil : now
+                    t.ksProbeNumbers[pack] = valid.isEmpty ? nil : valid.map { $0 + 1 }
+                    t.packTemperatures[pack] = valid.isEmpty ? nil : valid.map { values[$0] }
                 case 2...6:
                     let base = (page - 2) * 7
                     guard (8...35).contains(cells), base < cells else { continue }

@@ -30,3 +30,9 @@ Les recharges, le guidage et les vibrations ont été laissés de côté à la d
 - Lecture sur trames avec CRC valide des séries 3 à 10 avec révision identifiée. L’état thermique de batterie reprend les codes constructeur 111 (normal) et 100, 101, 110 (élevé). Les autres codes sont ignorés.
 - Affichage séparé de l’angle instantané et de l’inclinaison des pédales. Niveau de conduite continu limité aux codes matériel 0050, 0060 et 0070.
 - Correspondances comparées à BtManager, ControlActivity, SecondPageFragment et UpgradeActivity de l’archive Leaperkim. Six fichiers vérifiés syntaxiquement. Les cinq tests Python des traces passent. Les nouveaux tests Swift et les essais sur roue restent à réaliser. Aucune nouvelle commande envoyée.
+
+## KingSong
+
+- Le phare en mode automatique propose deux boutons explicites pour passer en manuel. Réutilisation de la commande existante avec conservation du réglage vocal et contrôle de fraîcheur. Le retour en automatique reste dans les réglages.
+- Le BMS conserve les numéros physiques des sondes malgré les mesures absentes. Conversion thermique recoupée avec les deux tableaux de l’application KingSong fournie (nc.java). Les écarts de tension et de charge nécessitent des mesures espacées de dix secondes au maximum.
+- Vérification indépendante Python sur la capture synthétique S22 (0,20 V et 10 points) et les 64 combinaisons de présence des six sondes. Analyse syntaxique réussie sur six fichiers Swift. Tests Swift ajoutés mais non exécutés. Aucun essai Bluetooth physique ni publication.
