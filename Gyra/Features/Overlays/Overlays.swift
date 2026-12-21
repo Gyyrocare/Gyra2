@@ -318,8 +318,16 @@ struct WheelPickerSheet: View {
                         Button {
                             app.switchWheel(w.id); dismiss()
                         } label: {
-                            ListRow(icon: "circle.circle", tone: w.id == app.currentWheel.id ? .ok : .neutral, title: w.displayName,
-                                    subtitle: "\(w.brand.protocolName) · \(w.cells)S · \(nf(w.fullVoltage, 1)) V")
+                            HStack(spacing: 12) {
+                                WheelPhoto(wheel: w).frame(width: 54, height: 54)
+                                VStack(alignment: .leading, spacing: 3) {
+                                    Text(w.displayName).font(.headline)
+                                    Text("\(w.brand.protocolName) · \(w.cells)S · \(nf(w.fullVoltage, 1)) V")
+                                        .font(.caption).foregroundStyle(Theme.fg2)
+                                }
+                                Spacer()
+                                if w.id == app.currentWheel.id { Image(systemName: "checkmark.circle.fill").foregroundStyle(Theme.ok) }
+                            }.contentShape(Rectangle())
                         }
                         .buttonStyle(.plain)
                     }

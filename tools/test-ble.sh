@@ -1,7 +1,7 @@
 set -eu
 tmp=$(mktemp -d)
 trap 'rm -f "$tmp/tests"; rmdir "$tmp"' EXIT
-swiftc Gyra/Wheel/{BLEProfile,WheelModels,WheelProtocols,MoreProtocols}.swift Tests/main.swift -o "$tmp/tests"
+swiftc Gyra/Wheel/{BLEProfile,WheelModels,WheelPhotoIndex,WheelProtocols,MoreProtocols}.swift Tests/main.swift -o "$tmp/tests"
 "$tmp/tests"
 
 if [ "$(uname -s)" = Darwin ]; then

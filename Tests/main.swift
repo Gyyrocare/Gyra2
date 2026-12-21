@@ -1008,3 +1008,17 @@ do {
     other.cells = 10
     check(other.seriesKnown, "confirmed 42 V profile")
 }
+
+let photosIndex = WheelPhotoIndex(data: try Data(contentsOf: URL(fileURLWithPath: "Gyra/WheelPhotos.json")))
+precondition(photosIndex.entries.count == 163)
+precondition(photosIndex.match(.inmotion, "INMOTION-V8")?.model == "V8")
+precondition(photosIndex.match(.inmotion, "V8F")?.model == "V8F")
+precondition(photosIndex.match(.inmotion, "P6")?.model == "P6")
+precondition(photosIndex.match(.inmotion, "V10FT") == nil)
+precondition(photosIndex.match(.gotway, "V8") == nil)
+precondition(photosIndex.match(.gotway, "X-Way (168 V)")?.model == "X-Way")
+precondition(photosIndex.match(.kingsong, "KS-16X")?.model == "16X")
+precondition(photosIndex.match(.leaperkim, "Veteran Sherman S")?.model == "Sherman S")
+precondition(photosIndex.match(.nosfet, "Aero")?.model == "Aero")
+precondition(BatteryProfile.catalog.filter { photosIndex.match($0.brand, $0.model) != nil }.count == 130)
+print("PASS wheel image catalog")

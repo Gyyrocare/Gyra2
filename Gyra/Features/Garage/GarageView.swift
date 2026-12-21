@@ -5,6 +5,7 @@ import UserNotifications
 
 struct GarageView: View {
     @Environment(AppState.self) private var app
+    @State private var editingPhoto = false
     @State private var renaming = false
     @State private var renameText = ""
 
@@ -101,8 +102,16 @@ struct GarageView: View {
             } else {
             VStack(spacing: 14) {
                 HStack(spacing: 16) {
-                    WheelArt(accent: app.isConnected ? Theme.cyan : Theme.fg3).frame(width: 86, height: 110)
-                        .background(Circle().fill(Theme.cyan.opacity(0.09)).overlay(Circle().strokeBorder(Theme.cyan.opacity(0.24))))
+                    Button { editingPhoto = true } label: {
+                        WheelPhoto(wheel: w).frame(width: 94, height: 100)
+                            .overlay(alignment: .bottomTrailing) {
+                                Image(systemName: "camera.fill").font(.caption)
+                                    .padding(7).background(Theme.ink2, in: Circle()).offset(x: 4, y: 4)
+                            }
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel(L("photo.title"))
+                    .sheet(isPresented: $editingPhoto) { WheelPhotoPicker(id: w.id) }
                     VStack(alignment: .leading, spacing: 6) {
                         CapLabel("\(w.brand.displayName) · \(w.brand.protocolName)")
                         Button { renameText = w.model; renaming = true } label: {

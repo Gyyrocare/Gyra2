@@ -319,6 +319,7 @@ struct KnownWheel: Codable, Identifiable, Hashable {
     var automaticConnection: Bool?
     var dashboardFields: String?
     var workshopSeries: Int?
+    var photoKey: String?
     var batteryModelID: String?
     var manualPackName: String?
     var manualCapacityOverride: Bool?

@@ -131,6 +131,9 @@ struct RideView: View {
                 HStack(spacing: 8) {
                     Circle().fill(statusColor).frame(width: 8, height: 8).shadow(color: statusColor.opacity(0.5), radius: 3)
                     if app.hasWheel {
+                        if app.isConnected {
+                            WheelPhoto(wheel: app.currentWheel).frame(width: 40, height: 40)
+                        }
                         VStack(alignment: .leading, spacing: 1) {
                             Text(app.currentWheel.model).font(.subheadline.bold()).lineLimit(1).minimumScaleFactor(0.75)
                             Text(app.currentWheel.brand.displayName).font(.caption).foregroundStyle(Theme.fg3).lineLimit(1)
