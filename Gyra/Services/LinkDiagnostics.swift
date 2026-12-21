@@ -32,7 +32,7 @@ final class LinkDiagnostics {
         guard let current else { return }
         let event = LinkObservation(id: UUID(), time: date, kind: kind, code: kind == .fault ? last?.errorCode : nil,
                                     seconds: seconds, profile: profile, decoded: stats.decoded, rejected: stats.rejected,
-                                    checksumErrors: stats.checksumErrors, signalDBm: lastSignal, voltage: last?.voltage, speed: last?.speed)
+                                    checksumErrors: stats.checksumErrors, signalDBm: lastSignal, voltage: last.flatMap { $0.voltage > 0 ? $0.voltage : nil }, speed: last?.speed)
         history.insert(event, at: 0)
         if history.count > 150 { history.removeLast() }
         if let data = try? JSONEncoder().encode(history) {

@@ -273,7 +273,7 @@ struct MapScreen: View {
             }
             Button(L("cancel"), role: .cancel) { hazardToDelete = nil }
         }
-        .sheet(isPresented: $planning) { RangePlannerSheet(destination: center).presentationDetents([.medium, .large]) }
+        .sheet(isPresented: $planning) { RangePlannerSheet(destination: destination?.placemark.coordinate ?? center, proposal: proposedGuide, destinationName: destination?.name).presentationDetents([.medium, .large]) }
         .task { _ = await app.clubs.photos(ride: nil) }
         // Territoire : chargé quand le calque est actif, et rechargé quand la carte se déplace loin.
         .task(id: layers.contains(.territory) ? "\(Int((center?.latitude ?? 0) * 20)),\(Int((center?.longitude ?? 0) * 20))" : "off") {
@@ -680,7 +680,10 @@ struct MapScreen: View {
                 position = .region(.init(center: place.coordinate, latitudinalMeters: 1000, longitudinalMeters: 1000))
             }
             if !searchError.isEmpty { Text(searchError).font(.caption) }
-            if let km = destinationKm {
+            if let km = destinationKm, !app.liveRangeAvailable {
+                Text("\(destination?.name ?? "") · \(nf(km, 1)) km")
+                Text("Autonomie indisponible. Vérifie la liaison et le profil batterie.").font(.caption).foregroundStyle(Theme.fg2)
+            } else if let km = destinationKm {
                 let r = app.battery.reach(distanceKm: km, extraKg: app.settings.carriedWeightKg)
                 HStack {
                     Text("\(destination?.name ?? "") · \(nf(km, 1)) km").font(.subheadline).lineLimit(1)
@@ -720,7 +723,10 @@ struct MapScreen: View {
             guard searchID == token else { return }
             proposedGuide = route.flatMap { LocalGuide(route: $0, name: item.name ?? query) }
             if proposedGuide == nil { searchError = "Guidage indisponible. Distance approximative." }
-            destinationKm = (route?.distance ?? (app.location.location?.distance(from: CLLocation(latitude: item.placemark.coordinate.latitude, longitude: item.placemark.coordinate.longitude)) ?? 0) * 1.3) / 1000
+            if let route { destinationKm = route.distance / 1000 }
+            else if let fix = app.location.location {
+                destinationKm = fix.distance(from: CLLocation(latitude: item.placemark.coordinate.latitude, longitude: item.placemark.coordinate.longitude)) * 0.0013
+            }
             withAnimation { position = .item(item) }
         }
     }

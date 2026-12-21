@@ -61,9 +61,15 @@ private final class RasterTiles: MKTileOverlay, @unchecked Sendable {
 
 private struct RasterView: UIViewRepresentable {
     let center: CLLocationCoordinate2D?
-    let route: [CLLocationCoordinate2D]
+    let route: CommunityService.RouteDetail?
+    let follow: Bool
+    let fitRequest: Int
     func makeCoordinator() -> Coordinator { Coordinator() }
     final class Coordinator: NSObject, MKMapViewDelegate {
+        var routeID: String?
+        var line: MKPolyline?
+        var follow = false
+        var fitRequest = -1
         func mapView(_ mapView: MKMapView, rendererFor overlay: MKOverlay) -> MKOverlayRenderer {
             if let tiles = overlay as? MKTileOverlay { return MKTileOverlayRenderer(tileOverlay: tiles) }
             if let line = overlay as? MKPolyline {
@@ -82,11 +88,7 @@ private struct RasterView: UIViewRepresentable {
         let tiles = RasterTiles(urlTemplate: nil)
         tiles.canReplaceMapContent = true
         map.addOverlay(tiles, level: .aboveLabels)
-        if route.count > 1 {
-            let line = MKPolyline(coordinates: route, count: route.count)
-            map.addOverlay(line, level: .aboveLabels)
-            map.setVisibleMapRect(line.boundingMapRect, edgePadding: .init(top: 32, left: 32, bottom: 32, right: 32), animated: false)
-        } else if let center {
+        if let center {
             map.setRegion(.init(center: center, latitudinalMeters: 2000, longitudinalMeters: 2000), animated: false)
         } else if let (_,z,x,y) = RasterArchive.read(RasterArchive.file) {
             let size = MKMapRect.world.size.width / Double(1 << z)
@@ -94,7 +96,33 @@ private struct RasterView: UIViewRepresentable {
         }
         return map
     }
-    func updateUIView(_ map: MKMapView, context: Context) {}
+    func updateUIView(_ map: MKMapView, context: Context) {
+        let state = context.coordinator
+        let changed = state.routeID != route?.id
+        if changed {
+            if let line = state.line { map.removeOverlay(line) }
+            state.line = nil
+            state.routeID = route?.id
+            let points = route?.coordinates ?? []
+            if points.count > 1 {
+                let line = MKPolyline(coordinates: points, count: points.count)
+                state.line = line
+                map.addOverlay(line, level: .aboveLabels)
+            }
+        }
+        if state.follow != follow {
+            state.follow = follow
+            map.setUserTrackingMode(follow ? .follow : .none, animated: true)
+        }
+        if changed || state.fitRequest != fitRequest {
+            state.fitRequest = fitRequest
+            if !follow, let line = state.line {
+                map.setVisibleMapRect(line.boundingMapRect, edgePadding: .init(top: 36, left: 36, bottom: 36, right: 36), animated: false)
+            } else if !follow, let center {
+                map.setRegion(.init(center: center, latitudinalMeters: 2000, longitudinalMeters: 2000), animated: false)
+            }
+        }
+    }
 }
 
 struct OfflineTiles: View {
@@ -103,6 +131,10 @@ struct OfflineTiles: View {
     @State private var installed = FileManager.default.fileExists(atPath: RasterArchive.file.path)
     @State private var choosing = false
     @State private var removing = false
+    @State private var replacing = false
+    @State private var follow = false
+    @State private var fitRequest = 0
+    @State private var stored: LocalGuide?
     @State private var busy = false
     @State private var message = ""
     var body: some View {
@@ -110,9 +142,26 @@ struct OfflineTiles: View {
             VStack {
                 if busy { ProgressView() }
                 else if installed {
-                    RasterView(center: app.location.location?.coordinate, route: app.activeRoute?.coordinates ?? [])
-                    if let cue = app.turnInstruction, !app.offRoute { Text(cue).font(.headline) }
-                    Button("Supprimer cette carte", role: .destructive) { removing = true }
+                    RasterView(center: app.location.location?.coordinate, route: app.activeRoute, follow: follow, fitRequest: fitRequest)
+                    HStack {
+                        Button { follow.toggle() } label: { Label(follow ? "Libérer" : "Suivre", systemImage: follow ? "location.fill" : "location") }
+                        Spacer()
+                        Button("Vue globale") { follow = false; fitRequest += 1 }
+                        Spacer()
+                        Menu {
+                            if let stored { Button("Guider · " + stored.name) { app.startRoute(stored.detail, turns: stored.turns) } }
+                            if app.activeRoute != nil { Button("Arrêter le guidage") { app.stopRoute() } }
+                            Button("Remplacer la carte") { replacing = true }
+                            Button("Supprimer la carte", role: .destructive) { removing = true }
+                        } label: { Image(systemName: "ellipsis.circle").font(.title2) }.accessibilityLabel("Options de carte")
+                    }.buttonStyle(.bordered)
+                    if let route = app.activeRoute {
+                        ProgressView(value: app.routeProgress)
+                        Text("\(route.name) · \(nf(route.distanceKm * (1 - app.routeProgress), 1)) km restants").font(.subheadline)
+                        if app.location.gpsLost { Text("GPS indisponible").foregroundStyle(Theme.warn) }
+                        else if app.offRoute { Text("Hors du tracé").foregroundStyle(Theme.warn) }
+                        else if let cue = app.turnInstruction { Text(cue).font(.headline) }
+                    }
                 } else {
                     ContentUnavailableView("Carte locale", systemImage: "map", description: Text("Importe un fichier MBTiles raster de confiance, en tuiles de 256 pixels. La carte reste disponible sans réseau dans les zones et aux niveaux de zoom fournis."))
                     Button("Importer depuis Fichiers") { choosing = true }.buttonStyle(.gyraPrimary)
@@ -123,6 +172,10 @@ struct OfflineTiles: View {
             .navigationTitle(L("ridePlus.offline"))
             .navigationBarTitleDisplayMode(.inline)
             .toolbar { Button(L("ridePlus.finish")) { dismiss() } }
+            .onAppear { stored = LocalGuide.load() }
+            .confirmationDialog("Remplacer cette carte locale ?", isPresented: $replacing, titleVisibility: .visible) {
+                Button("Choisir un fichier") { choosing = true }
+            }
             .confirmationDialog("Retirer la copie enregistrée dans Gyra ?", isPresented: $removing, titleVisibility: .visible) {
                 Button("Supprimer", role: .destructive) {
                     do { try FileManager.default.removeItem(at: RasterArchive.file); installed = false; message = "" }

@@ -328,7 +328,7 @@ final class GotwayProtocol: WheelProtocol {
             guard f[20] == 0x5A, f[21] == 0x5A, f[22] == 0x5A, f[23] == 0x5A else { stats.rejected += 1; buf.removeFirst(2); continue }
             buf.removeFirst(24)
             // Les Begode envoient la tension d’un pack 16S (67,2 V) : on la remet à l’échelle du vrai pack.
-            let scale = Double(max(16, cells)) / 16
+            let scale = Double(cells == 10 ? 10 : max(16, cells)) / 16
             switch f[18] {
             case 0x00:
                 let rawVoltage = Double(f.u16be(2)) / 100

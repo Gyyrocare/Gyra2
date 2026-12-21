@@ -39,11 +39,11 @@ struct GarageView: View {
                         }
                         .buttonStyle(.plain)
                         .accessibilityLabel(L("wn.title"))
-                        Text("\(nf(app.telemetry.totalDistance > 0 ? app.telemetry.totalDistance : w.odometerKm)) km · \(app.wheel.cells)S \(nf(Double(app.wheel.cells) * 4.2, 1)) V")
+                        Text("\(nf(app.telemetry.totalDistance > 0 ? app.telemetry.totalDistance : w.odometerKm)) km · " + (app.seriesConfirmed ? WheelPacks.label(app.wheel.cells) : "Série à vérifier"))
                             .font(.caption).foregroundStyle(Theme.fg3)
                         FlowLayout(spacing: 6) {
                             Pill(text: app.isConnected ? L("g.connected") : L("g.parked"), tone: app.isConnected ? .ok : .neutral, icon: "dot.radiowaves.left.and.right")
-                            if app.isConnected { Pill(text: "\(nf(app.truePercent)) %") }
+                            if let pct = app.livePercent { Pill(text: "\(nf(pct)) %") }
                             if let p = app.personalLimit {
                                 Pill(text: "Alerte " + nf(p) + " km/h", tone: .cyan, icon: "bell")
                             }
@@ -194,7 +194,7 @@ struct BatteryHealthView: View {
                         HStack(alignment: .firstTextBaseline) { Text(points.last.map { nf($0.internalResistance) } ?? (app.battery.internalResistance > 0 ? nf(app.battery.internalResistance) : "—")).font(.num(34)); Text("mΩ").foregroundStyle(Theme.fg3) }
                     }
                     Spacer()
-                    Pill(text: "\(nf(app.battery.capacityWh / max(1, app.currentWheel.capacityWh) * 100)) % · estimation", tone: .neutral)
+                    if app.rangeConfigured { Pill(text: "\(nf(app.battery.capacityWh / max(1, app.currentWheel.capacityWh) * 100)) % · estimation", tone: .neutral) }
                 }
                 Chart(points) { p in
                     AreaMark(x: .value("date", p.date), y: .value("mΩ", p.internalResistance)).foregroundStyle(Theme.warn.opacity(0.15))

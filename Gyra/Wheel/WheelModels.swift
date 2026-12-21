@@ -297,12 +297,13 @@ struct KnownWheel: Codable, Identifiable, Hashable {
     var name: String            // nom annoncé en Bluetooth
     var brand: WheelBrand
     var model: String
-    var cells: Int              // 13S…60S
+    var cells: Int              // 10S…60S
     /// Vrai quand le propriétaire a choisi la tension (sinon détection automatique).
     var cellsChosen: Bool?
     var capacityWh: Double      // capacité nominale
     var serial: String
     var odometerKm: Double
+    var lastBatteryAt: Date?
     var lastBattery: Double
     var lastSeen: Date
     var lastLatitude: Double?
@@ -316,8 +317,11 @@ struct KnownWheel: Codable, Identifiable, Hashable {
     var batteryHistory: [PackSnapshot]?
     /// Les anciennes fiches sans préférence gardent la reconnexion automatique.
     var automaticConnection: Bool?
+    var dashboardFields: String?
+    var workshopSeries: Int?
     var batteryModelID: String?
     var manualPackName: String?
+    var manualCapacityOverride: Bool?
     var capacityChosen: Bool?
     var learnedWhPerKm: Double?
     var gaugeEmptyCV: Int?
@@ -350,7 +354,8 @@ enum WheelCatalog {
         return fallback
     }
 
-    static let packs = [13, 16, 20, 24, 30, 32, 36, 37, 40, 42, 50, 56, 60]
+    static let begodePacks = [10, 16, 20, 24, 32, 36, 40, 50, 60]
+    static let packs = [10, 13, 16, 20, 24, 30, 32, 36, 37, 40, 42, 50, 56, 60]
 
     /// Anciennes InMotion (V5, V8, V10, L6, L8, R1, Glide) : protocole « V1 ».
     static func isInMotionV1(name: String) -> Bool {
@@ -429,7 +434,7 @@ struct BatteryProfile {
     let model: String
     let series: Int
     let wh: Double?
-    static let catalog: [BatteryProfile] = [
+    private static let standard: [BatteryProfile] = [
         .init(brand: .inmotion, model: "E20", series: 13, wh: nil),
         .init(brand: .inmotion, model: "E20L", series: 13, wh: nil),
         .init(brand: .inmotion, model: "V8", series: 20, wh: 480),
@@ -490,6 +495,135 @@ struct BatteryProfile {
         .init(brand: .gotway, model: "Blitz", series: 32, wh: 2400),
     ]
 
+    private static let additionalSeries: [(String, Int)] = [
+        ("A1", 10),
+        ("A2", 20),
+        ("A5", 20),
+        ("ACM 16", 16),
+        ("ACM S+", 20),
+        ("Blitz Pro (134 V)", 32),
+        ("Blitz Pro (168 V)", 40),
+        ("C8", 20),
+        ("Commander C30", 24),
+        ("Commander C38", 24),
+        ("Commander GT", 32),
+        ("Commander Max", 40),
+        ("Commander Mini", 32),
+        ("Commander Mini Pro", 32),
+        ("Commander Pro", 32),
+        ("Commander Pro 50S", 32),
+        ("EX", 24),
+        ("EX Plus", 24),
+        ("EX.N", 24),
+        ("EX.N Plus", 24),
+        ("EX.N C30", 24),
+        ("EX.N C38", 24),
+        ("EX20S C30", 24),
+        ("EX20S C38", 24),
+        ("EX30 C40", 32),
+        ("Extreme", 32),
+        ("ET Max", 40),
+        ("Falcon", 24),
+        ("Falcon Pro", 24),
+        ("Future", 10),
+        ("Griffin", 36),
+        ("GT Pro", 40),
+        ("GT Pro+", 40),
+        ("Hero C30", 24),
+        ("Hero C38", 24),
+        ("Luffy", 16),
+        ("Master", 32),
+        ("Master Pro", 32),
+        ("Master X", 32),
+        ("MCM 3", 16),
+        ("MCM 4", 16),
+        ("MCM 4 HS", 16),
+        ("MCM 4 Pro", 20),
+        ("MCM 5 (67 V)", 16),
+        ("MCM 5 (84 V)", 20),
+        ("MCM 5 V2", 20),
+        ("Monster (84 V)", 20),
+        ("Monster (100 V)", 24),
+        ("Monster Pro", 24),
+        ("Monster Sport", 24),
+        ("Monster V2 (84 V)", 20),
+        ("Monster V2 (100 V)", 24),
+        ("Monster V3 (84 V)", 20),
+        ("Monster V3 (100 V)", 24),
+        ("Monster V3 Plus", 24),
+        ("Msuper 3 (67 V)", 16),
+        ("Msuper 3 (84 V)", 20),
+        ("Msuper Pro C30", 24),
+        ("Msuper Pro C30 Plus", 24),
+        ("Msuper Pro C38", 24),
+        ("Msuper Pro C38 Plus", 24),
+        ("Msuper Sport", 24),
+        ("Msuper V3S+", 20),
+        ("Msuper X (84 V)", 20),
+        ("Msuper X (100 V)", 24),
+        ("Msuper X Plus", 24),
+        ("Mten 3 (67 V)", 16),
+        ("Mten 3 (84 V)", 20),
+        ("Mten 3 Plus", 20),
+        ("Mten 4", 20),
+        ("Mten 5", 20),
+        ("Mten Mini", 10),
+        ("Nikola", 20),
+        ("Nikola Plus", 24),
+        ("Nikola Plus Plus", 24),
+        ("Panther", 40),
+        ("RACE", 50),
+        ("Rocket", 40),
+        ("RS C30", 24),
+        ("RS C30 Plus", 24),
+        ("RS C38", 24),
+        ("RS C38 Plus", 24),
+        ("T4", 24),
+        ("T4 Pro", 24),
+        ("Tesla (67 V)", 16),
+        ("Tesla (84 V)", 20),
+        ("Tesla 2", 20),
+        ("Tesla 2 Plus", 20),
+        ("Tesla T3", 20),
+        ("X-Max", 60),
+        ("X-Men C30", 24),
+        ("X-Men C38", 24),
+        ("X-Way (134 V)", 32),
+        ("X-Way (168 V)", 40),
+    ]
+    static let catalog: [BatteryProfile] = standard + additionalSeries.map { item in
+        BatteryProfile(brand: .gotway, model: item.0, series: item.1, wh: nil)
+    }
+
+    private static func normalized(_ raw: String) -> String {
+        raw.uppercased().components(separatedBy: CharacterSet(charactersIn: " -_()")).joined()
+    }
+
+    private static let lookup: [WheelBrand: [String: BatteryProfile]] = {
+        var result: [WheelBrand: [String: BatteryProfile]] = [:]
+        for profile in catalog {
+            result[profile.brand, default: [:]][normalized(profile.model)] = profile
+        }
+        return result
+    }()
+
+    func matchesSearch(_ raw: String) -> Bool {
+        let q = Self.normalized(raw.replacingOccurrences(of: ",", with: "."))
+        return q.isEmpty || Self.normalized(model).contains(q) || q == "\(series)S" ||
+            String(format: "%.1fV", Double(series) * 4.2).contains(q)
+    }
+
+    private static let byStoredName: [WheelBrand: [String: BatteryProfile]] = {
+        var result: [WheelBrand: [String: BatteryProfile]] = [:]
+        for item in catalog { result[item.brand, default: [:]][item.model] = item }
+        return result
+    }()
+
+    static func stored(_ brand: WheelBrand, _ model: String?) -> BatteryProfile? {
+        guard let model else { return nil }
+        return byStoredName[brand]?[model]
+    }
+
     static func find(_ brand: WheelBrand, _ name: String?) -> BatteryProfile? {
         guard var key = name?.uppercased().trimmingCharacters(in: .whitespacesAndNewlines), !key.isEmpty else { return nil }
         let prefixes: [String]
@@ -498,7 +632,7 @@ struct BatteryProfile {
         case .nosfet: prefixes = ["NOSFET", "NF"]
         case .leaperkim: prefixes = ["LEAPERKIM", "VETERAN", "LK"]
         case .kingsong: prefixes = ["KINGSONG", "KS"]
-        case .gotway: prefixes = ["BEGODE", "GOTWAY", "GW"]
+        case .gotway: prefixes = ["EXTREME BULL", "EXTREMEBULL", "BEGODE", "GOTWAY", "GW"]
         default: return nil
         }
         let separators = CharacterSet(charactersIn: " -_")
@@ -506,24 +640,31 @@ struct BatteryProfile {
             key = String(key.dropFirst(prefix.count)).trimmingCharacters(in: separators)
             break
         }
-        key = key.replacingOccurrences(of: #"[-_ ][A-F0-9]{4,16}$"#, with: "", options: .regularExpression)
-        func compact(_ value: String) -> String {
-            value.uppercased().components(separatedBy: separators).joined()
-        }
-        let target = compact(key)
-        return catalog.first { $0.brand == brand && compact($0.model) == target }
+        guard let byName = lookup[brand] else { return nil }
+        if let match = byName[normalized(key)] { return match }
+        let base = key.replacingOccurrences(of: #"[-_ ][A-F0-9]{4,16}$"#, with: "", options: .regularExpression)
+        return byName[normalized(base)]
     }
 }
 
 extension KnownWheel {
-    var detectedPack: BatteryProfile? { BatteryProfile.catalog.first { $0.brand == brand && $0.model == batteryModelID } }
+    var detectedPack: BatteryProfile? { BatteryProfile.stored(brand, batteryModelID) }
     func comparisonPercent(voltage: Double, series: Int) -> Double? {
         guard series > 0, voltage > 0 else { return nil }
         let empty = Double(gaugeEmptyCV ?? 330), full = Double(gaugeFullCV ?? 420)
         guard full > empty else { return nil }
         return max(0, min(100, (voltage * 100 / Double(series) - empty) * 100 / (full - empty)))
     }
-    var seriesKnown: Bool { cellsChosen == true || detectedPack != nil }
+    var effectiveSeries: Int { workshopSeries ?? cells }
+    var seriesKnown: Bool {
+        if brand == .gotway && !WheelCatalog.begodePacks.contains(effectiveSeries) { return false }
+        return workshopSeries != nil || cellsChosen == true || detectedPack != nil
+    }
+    var savedPercent: Double? {
+        guard let lastBatteryAt, lastBatteryAt >= (packChangedAt ?? .distantPast),
+              (0...100).contains(lastBattery) else { return nil }
+        return lastBattery
+    }
     var energyKnown: Bool {
         if manualPackName != nil { return capacityChosen == true }
         return capacityChosen == true || (capacityChosen == nil && capacityWh != 2400) ||
@@ -543,6 +684,7 @@ extension KnownWheel {
         if cells != oldCells || capacityWh != oldWh {
             learnedWhPerKm = nil
             packChangedAt = .now
+            lastBatteryAt = nil
         }
     }
 }
@@ -733,8 +875,8 @@ enum JournalRow {
         let available = t.hasCurrent(profile)
         let charging = available && !t.currentEstimated && t.isCharging
         let cells = t.cellVoltages.filter { $0 > 0 }
-        var values: [Double?] = [now.timeIntervalSince1970, t.speed, t.voltage, available ? t.current : nil]
-        values += [available ? (t.currentEstimated ? 1.0 : 0.0) : nil, available ? t.power : nil,
+        var values: [Double?] = [now.timeIntervalSince1970, t.speed, t.voltage > 0 ? t.voltage : nil, available ? t.current : nil]
+        values += [available ? (t.currentEstimated ? 1.0 : 0.0) : nil, available && t.voltage > 0 ? t.power : nil,
                    t.hasPWM(profile) && profile != .inMotionV1 ? t.pwm : nil, t.temperature, percent, range]
         values += [cells.min(), cells.max(), t.maximumCellGap, t.packTemperatures.values.flatMap { $0 }.max()]
         values += [available && !t.currentEstimated ? (charging ? 1.0 : 0.0) : nil,
@@ -807,5 +949,16 @@ struct LinkTransitions {
             code = error
         }
         return result
+    }
+}
+
+enum DashboardLayout {
+    static let standard = [0, 1, 2, 3, 4, 5]
+    static let endurance = [0, 1, 5, 9, 10, 11, 12, 16, 19]
+    static let diagnostic = [4, 3, 6, 8, 13, 14, 15, 17, 18]
+    static func parse(_ raw: String) -> [Int] {
+        var seen = Set<Int>()
+        let ids = raw.split(separator: ",").compactMap { Int($0) }.filter { (0...19).contains($0) && seen.insert($0).inserted }
+        return ids.isEmpty ? standard : ids
     }
 }

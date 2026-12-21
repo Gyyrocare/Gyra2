@@ -71,15 +71,18 @@ struct DashboardEditor: View {
     @AppStorage("gyra.dashboardTheme") private var theme = "standard"
     @AppStorage("gyra.dashboardFields") private var fields = "0,1,2,3,4,5"
     @AppStorage("gyra.autoCockpit") private var automatic = false
-    private let names = [L("ridePlus.battery"), L("ridePlus.range"), L("ridePlus.temperature"), L("ridePlus.power"), L("ridePlus.voltage"), "Distance", "PWM", L("ridePlus.usage")]
-    static func order(_ raw: String) -> [Int] {
-        var seen = Set<Int>()
-        let indices = raw.split(separator: ",").compactMap { Int($0) }.filter { (0...7).contains($0) && seen.insert($0).inserted }
-        return indices.isEmpty ? Array(0...5) : indices
+    private let names = [L("ridePlus.battery"), L("ridePlus.range"), L("ridePlus.temperature"),
+                         L("ridePlus.power"), L("ridePlus.voltage"), "Distance", "PWM", L("ridePlus.usage"),
+                         "Courant", "Consommation moyenne", "Énergie récupérée", "Énergie nette",
+                         "Vitesse GPS", "Écart des cellules", "Température BMS", "Signal Bluetooth",
+                         "Batterie à destination", "Marge PWM", "Cadence Bluetooth", "Vitesse moyenne"]
+    private func store(_ ids: [Int]) {
+        let raw = ids.map { String($0) }.joined(separator: ",")
+        if app.currentWheel.dashboardFields != nil { app.setDashboardFields(raw) }
+        else { fields = raw }
     }
-    private func store(_ ids: [Int]) { fields = ids.map { String($0) }.joined(separator: ",") }
     var body: some View {
-        let ids = Self.order(fields)
+        let ids = DashboardLayout.parse(app.currentWheel.dashboardFields ?? fields)
         NavigationStack {
             List {
                 Section(L("ridePlus.display")) {
@@ -106,6 +109,19 @@ struct DashboardEditor: View {
                         Text(L("ridePlus.strong")).tag("strong")
                     }
                     Button(L("ridePlus.test")) { app.pulse() }
+                }
+                Section("Disposition du compteur") {
+                    if app.hasWheel && !app.settings.demoMode {
+                        Toggle("Propre à \(app.currentWheel.displayName)", isOn: Binding(
+                            get: { app.currentWheel.dashboardFields != nil },
+                            set: { app.setDashboardFields($0 ? fields : nil) }))
+                        Text(app.currentWheel.dashboardFields == nil ? "Les changements s’appliquent aux roues sans disposition personnelle." : "Désactiver cette option rétablit la disposition commune.").font(.caption)
+                    }
+                    Menu("Appliquer un préréglage") {
+                        Button("Conduite") { store(DashboardLayout.standard) }
+                        Button("Autonomie") { store(DashboardLayout.endurance) }
+                        Button("Diagnostic") { store(DashboardLayout.diagnostic) }
+                    }
                 }
                 Section(L("ridePlus.fields")) {
                     ForEach(ids, id: \.self) { i in Text(names[i]) }

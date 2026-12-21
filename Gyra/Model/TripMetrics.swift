@@ -144,3 +144,91 @@ struct RideBreakdown {
         }
     }
 }
+
+/// Projection sur une polyligne GPS. La progression précédente départage les
+/// croisements et le début d’une boucle de sa fin.
+struct RidePath {
+    struct Position {
+        let index: Int
+        let along: Double
+        let offset: Double
+        let remaining: Double
+    }
+    let points: [CLLocationCoordinate2D]
+    private let distances: [Double]
+    let km: Double
+
+    init(_ raw: [CLLocationCoordinate2D], length: Double? = nil) {
+        let valid = raw.filter { CLLocationCoordinate2DIsValid($0) }
+        var totals = [0.0]
+        for (a, b) in zip(valid, valid.dropFirst()) {
+            let from = CLLocation(latitude: a.latitude, longitude: a.longitude)
+            let to = CLLocation(latitude: b.latitude, longitude: b.longitude)
+            totals.append(totals.last! + from.distance(from: to) / 1000)
+        }
+        let total = totals.last ?? 0
+        let target = length.flatMap { $0.isFinite && $0 > 0 ? $0 : nil } ?? total
+        points = valid
+        distances = total > 0 ? totals.map { $0 / total * target } : totals
+        km = target
+    }
+
+    func position(_ fix: CLLocationCoordinate2D, previous: Double = 0, near index: Int? = nil) -> Position? {
+        guard points.count > 1, CLLocationCoordinate2DIsValid(fix) else { return nil }
+        let xScale = 111.32 * cos(fix.latitude * .pi / 180)
+        var best: Position?
+        var bestScore = Double.infinity
+        let first = index.map { max(1, $0 - 20) } ?? 1
+        let end = index.map { min(points.count, $0 + 121) } ?? points.count
+        guard first < end else { return nil }
+        for i in first..<end {
+            let a = points[i-1], b = points[i]
+            let x = (a.longitude - fix.longitude) * xScale
+            let y = (a.latitude - fix.latitude) * 111.32
+            let dx = (b.longitude - a.longitude) * xScale
+            let dy = (b.latitude - a.latitude) * 111.32
+            let norm = dx * dx + dy * dy
+            guard norm > 1e-14 else { continue }
+            let t = min(1, max(0, -(x * dx + y * dy) / norm))
+            let off = hypot(x + t * dx, y + t * dy)
+            let along = distances[i-1] + t * (distances[i] - distances[i-1])
+            let score = off + min(0.03, abs(along - previous) * 0.02)
+            if score < bestScore {
+                bestScore = score
+                best = Position(index: t < 0.5 ? i - 1 : i, along: along, offset: off, remaining: max(0, km - along))
+            }
+        }
+        if index != nil, (best?.offset ?? .infinity) > 0.06 {
+            return position(fix, previous: previous)
+        }
+        return best
+    }
+}
+
+struct GPSNoticeState {
+    enum Event { case lost, restored }
+    private var missingSince: Date?
+    private var restoredSince: Date?
+    private var notified = false
+
+    mutating func update(at time: Date, moving: Bool, valid: Bool) -> Event? {
+        if valid {
+            missingSince = nil
+            guard notified else { return nil }
+            if restoredSince == nil { restoredSince = time }
+            if let restoredSince, time.timeIntervalSince(restoredSince) >= 2 {
+                self = GPSNoticeState()
+                return .restored
+            }
+        } else {
+            restoredSince = nil
+            guard moving else { missingSince = nil; return nil }
+            if missingSince == nil { missingSince = time }
+            if !notified, let missingSince, time.timeIntervalSince(missingSince) >= 5 {
+                notified = true
+                return .lost
+            }
+        }
+        return nil
+    }
+}

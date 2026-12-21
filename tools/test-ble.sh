@@ -5,6 +5,8 @@ swiftc Gyra/Wheel/{BLEProfile,WheelModels,WheelProtocols,MoreProtocols}.swift Te
 "$tmp/tests"
 
 if [ "$(uname -s)" = Darwin ]; then
+    swiftc -parse-as-library Gyra/Wheel/{BLEProfile,WheelModels,WheelProtocols,MoreProtocols}.swift Gyra/Services/BatteryModel.swift Tests/BatteryScenarios.swift -o "$tmp/tests"
+    "$tmp/tests"
     swiftc Gyra/Model/TripMetrics.swift Gyra/Services/RideMonitor.swift Tests/Trips/main.swift -o "$tmp/tests"
     "$tmp/tests"
 fi

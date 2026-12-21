@@ -103,8 +103,8 @@ struct HandlebarView: View {
                     if live {
                         RideMarginStrip()
                         HStack {
-                            KV(label: L("st.battery"), value: nf(app.truePercent), unit: "%")
-                            KV(label: L("st.range"), value: nf(app.rangeKm), unit: " km")
+                            KV(label: L("st.battery"), value: app.livePercent.map { nf($0) } ?? "—", unit: "%")
+                            KV(label: L("st.range"), value: app.liveRangeAvailable ? nf(app.rangeKm) : "—", unit: " km")
                             KV(label: L("st.temp"), value: nf(t.temperature), unit: "°")
                         }.minimumScaleFactor(0.65)
                     }

@@ -24,19 +24,9 @@ struct VoltageSheet: View {
                 } else {
                     Text("Modèle non identifié. Vérifie la tension de pleine charge et les Wh sur la fiche de ta roue.")
                 }
-                let profiles = BatteryProfile.catalog.filter { $0.brand == app.currentWheel.brand }
-                if !profiles.isEmpty {
-                    Menu {
-                        ForEach(profiles, id: \.model) { profile in
-                            let capacity = profile.wh.map { "\(nf($0)) Wh" } ?? "Wh à saisir"
-                            Button("\(profile.model) · \(profile.series)S · \(capacity)") {
-                                app.chooseBatteryProfile(profile)
-                                dismiss()
-                            }
-                        }
-                    } label: { Label("Choisir un profil batterie", systemImage: "list.bullet") }
-                    Text("Ce choix remplace la série et la capacité manuelles. Pour une batterie modifiée, saisis tes Wh après le choix du modèle.")
-                        .font(.footnote).foregroundStyle(Theme.fg2)
+                BatterySearch { profile in
+                    app.chooseBatteryProfile(profile)
+                    dismiss()
                 }
                 Stepper("Réserve d’autonomie · \(app.currentWheel.rangeReserve ?? 5) %",
                         value: Binding(get: { app.currentWheel.rangeReserve ?? 5 }, set: { app.setReserve($0) }),
@@ -45,7 +35,7 @@ struct VoltageSheet: View {
                     .font(.footnote).foregroundStyle(Theme.fg2)
                 VoltageComparison()
                 LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible())], spacing: 10) {
-                    ForEach(WheelPacks.all, id: \.self) { c in
+                    ForEach(app.currentWheel.brand == .gotway ? WheelCatalog.begodePacks : WheelPacks.all, id: \.self) { c in
                         Button { app.setCells(c); dismiss() } label: {
                             Text(WheelPacks.label(c)).font(.headline).monospacedDigit().frame(maxWidth: .infinity).frame(height: 48)
                                 .background(c == chosen ? Theme.cyan.opacity(0.25) : Theme.pane2, in: RoundedRectangle(cornerRadius: 14))
@@ -73,7 +63,7 @@ struct VoltageRow: View {
             VStack(alignment: .leading, spacing: 2) {
                 Text(L("bv.row")).font(.headline)
                 Text(app.seriesConfirmed ? WheelPacks.label(app.wheel.cells) : "Série à vérifier")
-                Text(app.settings.workshop.manualCells != nil ? "Atelier" : (w.cellsChosen == true ? (w.manualPackName ?? "Manuel") : (w.batteryModelID ?? "En attente du modèle")))
+                Text(w.workshopSeries != nil ? "Atelier" : (w.cellsChosen == true ? (w.manualPackName ?? "Manuel") : (w.batteryModelID ?? "En attente du modèle")))
                 Text(app.rangeConfigured ? "\(nf(w.capacityWh)) Wh · \(w.capacityChosen == true ? "manuel" : "nominal")" : "Vérifier la capacité en Wh")
                     .font(.subheadline).foregroundStyle(Theme.fg2)
             }
@@ -112,6 +102,50 @@ private struct VoltageComparison: View {
                 Text("Lecture comparative uniquement. La tension varie sous charge. Ces repères ne changent ni les alertes, ni l’autonomie, ni la charge.")
                     .font(.footnote).foregroundStyle(Theme.fg2)
             }.padding(.top, 8)
+        }
+    }
+}
+
+private struct BatterySearch: View {
+    @Environment(AppState.self) private var app
+    let choose: (BatteryProfile) -> Void
+    @State private var search = ""
+    @State private var expanded = false
+    @State private var selection: BatteryProfile?
+    var body: some View {
+        let profiles = BatteryProfile.catalog.filter { $0.brand == app.currentWheel.brand }
+        let matches = profiles.filter { $0.matchesSearch(search) }.sorted { $0.model.localizedStandardCompare($1.model) == .orderedAscending }
+        if !profiles.isEmpty {
+            DisclosureGroup("Choisir un profil batterie · \(profiles.count)", isExpanded: $expanded) {
+                VStack(alignment: .leading, spacing: 10) {
+                    TextField("Modèle, série ou tension", text: $search)
+                        .autocorrectionDisabled().textFieldStyle(.roundedBorder)
+                    if matches.isEmpty { Text("Aucun profil pour cette recherche.").font(.footnote) }
+                    ScrollView {
+                        LazyVStack(alignment: .leading) {
+                            ForEach(matches, id: \.model) { profile in
+                                Button { selection = profile } label: {
+                                    HStack {
+                                        Text(profile.model).font(.headline)
+                                        Spacer()
+                                        VStack(alignment: .trailing) {
+                                            Text(WheelPacks.label(profile.series))
+                                            Text(profile.wh.map { "\(nf($0)) Wh" } ?? "Wh à saisir").font(.caption)
+                                        }
+                                    }.padding(.vertical, 6)
+                                }
+                                Divider()
+                            }
+                        }
+                    }.frame(height: 230)
+                }.padding(.top, 8)
+            }
+            .confirmationDialog("Appliquer ce profil ?", isPresented: Binding(get: { selection != nil }, set: { if !$0 { selection = nil } }), titleVisibility: .visible, presenting: selection) { profile in
+                Button("Appliquer") { choose(profile) }
+                Button("Annuler", role: .cancel) {}
+            } message: { profile in
+                Text("\(profile.model) · \(WheelPacks.label(profile.series)). La série et les Wh seront remplacés. Vérifie la capacité si la batterie est modifiée.")
+            }
         }
     }
 }

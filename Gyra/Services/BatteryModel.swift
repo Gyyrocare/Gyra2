@@ -11,13 +11,12 @@ final class BatteryModel {
     private(set) var cellGapMV: Double = 0
 
     private var energyLeftWh: Double = 0
-    private var anchored = false
+    private(set) var anchored = false
     private var anchorVoltPercent: Double = 0
     private var energySinceAnchor: Double = 0
     private var lastSample: (date: Date, v: Double, i: Double)?
     private var irSamples: [Double] = []
     private var consumption: [(km: Double, wh: Double)] = []
-    private var wasUsingTrip: Bool?
     private var integratedKm = 0.0
     private var lastKm: Double?
     private var whSinceKm: Double = 0
@@ -42,7 +41,6 @@ final class BatteryModel {
         irSamples = []
         whSinceKm = 0
         restStart = nil
-        wasUsingTrip = nil
         integratedKm = 0
         anchored = false
         consumption = []
@@ -73,11 +71,11 @@ final class BatteryModel {
             let blend = 1 - exp(-max(0, dt) / 15)
             energyLeftWh += (capacityWh * vPct / 100 - energyLeftWh) * blend
         } else if lastSample != nil, dt > 0, dt < 2 {
-            integratedKm += t.speed * dt / 3600
+            if t.speed >= 1 { integratedKm += t.speed * dt / 3600 }
             let wh = t.power * dt / 3600
             energyLeftWh = max(0, min(capacityWh, energyLeftWh - wh))
             energySinceAnchor += wh
-            whSinceKm += max(0, wh)
+            if t.speed >= 1 { whSinceKm += max(0, wh) }
         }
 
         // Au repos (courant faible pendant 30 s) : recalage doux sur la tension, et apprentissage de la capacité.
@@ -91,7 +89,8 @@ final class BatteryModel {
                     anchorVoltPercent = vPct
                     energySinceAnchor = 0
                 }
-                energyLeftWh = energyLeftWh * 0.98 + capacityWh * vPct / 100 * 0.02
+                let weight = 1 - exp(-max(0, dt) / 10)
+                energyLeftWh += (capacityWh * vPct / 100 - energyLeftWh) * weight
             }
         } else {
             restStart = nil
@@ -109,9 +108,9 @@ final class BatteryModel {
         lastSample = (now, t.voltage, t.current)
 
         // Consommation glissante sur les 5 derniers km.
-        if wasUsingTrip != t.tripReceived { lastKm = nil; whSinceKm = 0 }
-        wasUsingTrip = t.tripReceived
-        let odometer = t.tripReceived ? t.tripDistance : integratedKm
+        // Même horloge pour l’énergie et la distance, y compris si le compteur
+        // constructeur reste figé, se remet à zéro ou déborde.
+        let odometer = integratedKm
         if let lastKm, odometer < lastKm { self.lastKm = nil; whSinceKm = 0 }
         if let lk = lastKm {
             if odometer - lk >= 0.25 {
@@ -128,6 +127,7 @@ final class BatteryModel {
         } else { lastKm = odometer }
 
         cellGapMV = t.maximumCellGap ?? 0
+        energyLeftWh = max(0, min(capacityWh, energyLeftWh))
         truePercent = capacityWh > 0 ? energyLeftWh / capacityWh * 100 : vPct
     }
 

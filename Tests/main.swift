@@ -966,3 +966,45 @@ do {
     let restored = try JSONDecoder().decode(KnownWheel.self, from: JSONEncoder().encode(b))
     check(restored.automaticConnection == false, "manual-only persists")
 }
+
+do {
+    check(BatteryProfile.catalog.count == 152, "complete battery reference table")
+    check(BatteryProfile.find(.gotway, "X-Way") == nil && BatteryProfile.find(.gotway, "Monster") == nil, "ambiguous voltage series")
+    check(BatteryProfile.find(.gotway, "Begode X-Way 168V")?.series == 40, "X-Way 168")
+    check(BatteryProfile.find(.gotway, "GW X-Way 134 V")?.series == 32, "X-Way 134")
+    check(BatteryProfile.find(.gotway, "Extreme Bull Commander Mini")?.series == 32, "Commander Mini")
+    check(BatteryProfile.find(.gotway, "Mten Mini")?.matchesSearch("10S") == true, "filter by series")
+    for series in [10, 16, 20, 24, 32, 36, 40, 50, 60] {
+        var sample = Telemetry()
+        let ok = GotwayProtocol().feed(Data(gw), into: &sample, cells: series)
+        check(ok && abs(sample.voltage - 60 * Double(series) / 16) < 0.0001, "Gotway scale \(series)")
+    }
+    var w = wheelA
+    w.lastBattery = 55
+    w.lastBatteryAt = nil
+    check(w.savedPercent == nil, "no unverified historic battery")
+    w.lastBatteryAt = Date(timeIntervalSince1970: 12)
+    w.packChangedAt = Date(timeIntervalSince1970: 10)
+    check(w.savedPercent == 55, "valid last battery")
+    w.packChangedAt = Date(timeIntervalSince1970: 14)
+    check(w.savedPercent == nil, "discard stale battery after pack change")
+    check(DashboardLayout.parse("0,0,1,-1,18,19,20,no") == [0,1,18,19], "dashboard bounds and duplicate IDs")
+    check(DashboardLayout.parse("") == DashboardLayout.standard, "recover empty layout")
+    w.dashboardFields = "19,8,2"
+    let restored = try JSONDecoder().decode(KnownWheel.self, from: JSONEncoder().encode(w))
+    check(restored.dashboardFields == "19,8,2", "dashboard persisted per wheel")
+}
+
+do {
+    var primary = wheelA
+    primary.workshopSeries = 20
+    var other = wheelA
+    other.workshopSeries = nil
+    other.cells = 56
+    check(primary.effectiveSeries == 20 && other.effectiveSeries == 56, "workshop series is wheel-specific")
+    other.brand = .gotway
+    other.cellsChosen = true
+    check(!other.seriesKnown, "no unconfirmed Gotway scale")
+    other.cells = 10
+    check(other.seriesKnown, "confirmed 42 V profile")
+}

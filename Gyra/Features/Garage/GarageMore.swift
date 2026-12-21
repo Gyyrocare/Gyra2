@@ -594,6 +594,7 @@ private struct RideVoiceOptions: View {
 }
 
 private struct ExtraRideSpeech: View {
+    @AppStorage("ride.gpsNotices") private var gpsNotices = false
     @AppStorage("ride.voicePhone") private var phone = false
     @AppStorage("ride.voiceClock") private var clock = false
     @AppStorage("ride.voiceTop") private var top = false
@@ -606,6 +607,7 @@ private struct ExtraRideSpeech: View {
 
     var body: some View {
         DisclosureGroup("Téléphone et navigation") {
+            Toggle("Perte et reprise du GPS", isOn: $gpsNotices)
             Toggle("Heure", isOn: $clock)
             Toggle("Batterie de l’iPhone", isOn: $phone)
             Toggle("Température extérieure", isOn: $weather)

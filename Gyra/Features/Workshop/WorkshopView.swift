@@ -46,10 +46,18 @@ struct WorkshopView: View {
             HStack {
                 VStack(alignment: .leading) { Text(L("ws.cells")).font(.headline); Text(L("ws.cellsB")).font(.subheadline).foregroundStyle(Theme.fg2) }
                 Spacer()
-                Stepper("\(app.settings.workshop.manualCells ?? app.wheel.cells)S", value: Binding(get: { app.settings.workshop.manualCells ?? app.wheel.cells },
-                                                                                                 set: { app.setWorkshopCells($0) }),
-                        in: 13...60, step: 1).fixedSize()
-                if app.settings.workshop.manualCells != nil { Button("Auto") { app.setWorkshopCells(nil) } }
+                if app.currentWheel.brand == .gotway {
+                    Picker("Série", selection: Binding(get: { app.currentWheel.workshopSeries ?? 0 },
+                                                       set: { app.setWorkshopCells($0 == 0 ? nil : $0) })) {
+                        Text("Auto").tag(0)
+                        ForEach(WheelCatalog.begodePacks, id: \.self) { Text("\($0)S").tag($0) }
+                    }.labelsHidden()
+                } else {
+                    Stepper("\(app.wheel.cells)S", value: Binding(get: { app.wheel.cells },
+                                                               set: { app.setWorkshopCells($0) }),
+                            in: 10...60, step: 1).fixedSize()
+                    if app.currentWheel.workshopSeries != nil { Button("Auto") { app.setWorkshopCells(nil) } }
+                }
             }
             .padding(16).pane()
 

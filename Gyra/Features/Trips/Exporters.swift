@@ -30,7 +30,7 @@ enum Exporters {
         var s = "t_s,speed_kmh,pwm_pct,voltage_v,current_a,lat,lon,battery_pct,temperature_C,altitude_m,gps_kmh,power_w,margin_pct,cell_gap_mv,pack_max_C,segment_start\n"
         for p in SharedRoutePrivacy.filtered(trip.samples, home: SettingsStore.load().home) {
             let geo = !locationFree && p.lat != nil && p.lon != nil
-            var fields: [Double?] = [p.t, p.speed, p.measuredPWM == true ? p.pwm : nil, p.voltage,
+            var fields: [Double?] = [p.t, p.speed, p.measuredPWM == true ? p.pwm : nil, p.voltage > 0 ? p.voltage : nil,
                                       p.currentKnown == true ? p.current : nil]
             fields += [geo ? p.lat : nil, geo ? p.lon : nil, p.battery, p.temperature, geo ? p.altitude : nil]
             fields += [geo ? p.gpsSpeed : nil, p.measuredPower, p.measuredPWM == true ? 100 - p.pwm : nil,

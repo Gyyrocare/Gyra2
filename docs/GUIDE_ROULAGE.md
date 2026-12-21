@@ -72,3 +72,21 @@ Si plusieurs roues sont autorisées, la première qui répond est retenue. Si iO
 « Suspendre la recherche » arrête les demandes en attente pour la session. « Reprendre la recherche automatique » les réactive. Pour exclure une roue durablement, désactiver son interrupteur. Après une déconnexion manuelle, le journal CSV et le partage en direct sont arrêtés. Le trajet peut reprendre sur la même roue avant le délai de 90 secondes.
 
 Pour les essais, autoriser la V8 seule, puis la P6 seule. Allumer les deux et contrôler que la roue exclue reste disponible en sélection manuelle. Réactiver les deux, essayer une reprise après coupure Bluetooth et vérifier le journal des événements. Refaire le test avec l’écran verrouillé. La reprise en arrière-plan dépend de l’exécution accordée par iOS.
+
+## Compteur personnalisé
+
+Dans la personnalisation du compteur, choisir une disposition commune ou activer une disposition propre à la roue affichée. Les 20 champs peuvent être ajoutés, retirés et déplacés. Trois préréglages sont disponibles, Conduite, Autonomie et Diagnostic. Désactiver la disposition individuelle rétablit la disposition commune. Les mesures absentes sont représentées par un tiret.
+
+## Batterie et profils
+
+Le catalogue comprend 152 profils de tension. 30 indiquent aussi une capacité nominale. Dans Garage → Batterie → Tension, rechercher le modèle, la série ou la tension. Vérifier la tension réelle et saisir les Wh de la batterie installée si la capacité manque. Un profil de tension ne garantit pas la prise en charge BLE ni les commandes du modèle.
+
+La série Atelier est attachée à la roue. À la migration, une ancienne valeur globale est reprise pour la fiche sélectionnée si elle existe. Les autres roues gardent leurs propres valeurs. Un ancien pourcentage sans date ne sert plus au calcul hors connexion. Reconnecter chaque roue une fois pour obtenir un relevé daté.
+
+## Carte et autonomie
+
+La recherche sur la carte alimente le planificateur. Le suivi utilise la distance restante le long du tracé, avec estimation du détour vers une prise. Les conditions réelles de circulation, l’accès et la disponibilité de la prise doivent être vérifiés. Les informations de météo et de relief absentes sont indiquées.
+
+Le mode « Calcul local uniquement » évite les appels réseau du calcul d’autonomie. Il utilise un tracé déjà disponible ou une distance à vol d’oiseau majorée de 25 %. Il ne désactive pas Internet dans les autres fonctions de Gyra. Pour consulter une carte hors connexion, importer une archive raster MBTiles 256 pixels et enregistrer le guidage à l’avance. Les contrôles Suivre et Vue globale permettent de revenir au GPS ou au tracé entier. Le menu de cette carte permet de charger le guidage enregistré ou de remplacer la carte.
+
+Dans les options vocales, « Perte et reprise du GPS » est facultatif. En mouvement au-dessus de 5 km/h, Gyra signale une absence persistante de position récente. Deux secondes de données valides sont nécessaires pour confirmer le retour. Un arrêt seul ne donne pas lieu à une annonce de reprise.

@@ -20,31 +20,39 @@ struct RangePlan: Equatable {
     var warningPercent: Double { max(10, reserve) }
     var charger: CommunityService.Place?
     var whPerKm: Double { km > 0 ? wh / km : 20 }
-    var routeFactor: Double        // km de route / km à vol d’oiseau (pour le suivi en roulant)
+    var path: RidePath
+    var weatherAvailable: Bool
+    var elevationAvailable: Bool
+    var approximateRoute: Bool
+    var chargerAlong: Double?
+    var chargerDistance: Double?
+    var chargerArrival: Double?
     static func == (a: Self, b: Self) -> Bool { a.km == b.km && a.wh == b.wh && a.name == b.name }
 }
 
 @MainActor
 enum RangePlanner {
     static func plan(from: CLLocationCoordinate2D, to: CLLocationCoordinate2D, name: String, route given: [CLLocationCoordinate2D]?,
-                     whPerKm: Double, capacityWh: Double, percent: Double, reserve: Double, places: [CommunityService.Place]) async -> RangePlan {
-        var pts = given ?? []
+                     whPerKm: Double, capacityWh: Double, percent: Double, reserve: Double, places: [CommunityService.Place], localOnly: Bool) async -> RangePlan {
+        var pts = (given ?? []).filter { CLLocationCoordinate2DIsValid($0) }
+        var approximate = false
         var km = 0.0
         if pts.count < 2 {
-            if let r = await osrm(from, to) { pts = r.0; km = r.1 }
-            else { pts = [from, to]; km = dist(from, to) * 1.25 }
+            if !localOnly, let r = await osrm(from, to), r.0.count > 1, r.1 > 0, r.0.allSatisfy({ CLLocationCoordinate2DIsValid($0) }) { pts = r.0; km = r.1 }
+            else { approximate = true; pts = [from, to]; km = dist(from, to) * 1.25 }
         } else {
             km = zip(pts, pts.dropFirst()).reduce(0) { $0 + dist($1.0, $1.1) }
         }
         // Relief : 80 points le long du trajet.
         let step = max(1, pts.count / 80)
-        let sample = stride(from: 0, to: pts.count, by: step).map { pts[$0] } + [pts.last!]
-        let elev = await elevations(sample)
+        let sample = stride(from: 0, to: pts.count - 1, by: step).map { pts[$0] } + [pts.last!]
+        let elev: [Double] = (localOnly || Task.isCancelled) ? [] : await elevations(sample)
         var ascent = 0.0, descent = 0.0
         if elev.count == sample.count {
             for (a, b) in zip(elev, elev.dropFirst()) { let d = b - a; if d > 0 { ascent += d } else { descent -= d } }
         }
-        let w = await wind(from)
+        let conditions = (localOnly || Task.isCancelled) ? nil : await wind(from)
+        let w = conditions ?? (speed: 0.0, from: 0.0, temp: 15.0)
         // Vent : composante de face moyenne sur les segments.
         var head = 0.0, total = 0.0
         for (a, b) in zip(sample, sample.dropFirst()) {
@@ -61,28 +69,42 @@ enum RangePlanner {
         let mass = 100.0
         let climbWh = mass * 9.81 * ascent / 3600 / 0.75
         let regenWh = mass * 9.81 * descent / 3600 * 0.25
-        let wh = km * base * tempF * windF + climbWh - regenWh
+        let wh = max(0, km * base * tempF * windF + climbWh - regenWh)
         let cap = max(1, capacityWh)
         let arrival = percent - wh / cap * 100
-        // Recharge conseillée : la borne ou prise la plus proche du trajet, atteignable avec 5 % de marge.
+        let path = RidePath(pts, length: km)
         var charger: CommunityService.Place?
-        if arrival < max(10, reserve) {
-            let reach = max(0, (percent - reserve) / 100 * cap) / max(1, wh / max(0.1, km))   // km atteignables
-            var bestScore = Double.infinity
-            var along = 0.0
-            for (a, b) in zip(sample, sample.dropFirst()) {
-                along += dist(a, b)
-                if along > reach { break }
-                for p in places where ["plug", "charger", "cafecharge"].contains(p.kind) {
-                    let off = dist(b, .init(latitude: p.lat, longitude: p.lon))
-                    if off < 1.5, off - along * 0.01 < bestScore { bestScore = off - along * 0.01; charger = p }
+        var chargerDistance: Double?
+        var chargerAlong: Double?
+        var chargerArrival: Double?
+        if !Task.isCancelled, arrival < max(10, reserve), km > 0 {
+            let consumption = max(1, wh / km)
+            let reach = max(0, (percent - reserve) / 100 * cap) / consumption
+            var best = Double.infinity
+            let nearby = places.filter { ["plug", "charger", "cafecharge"].contains($0.kind) }
+            let matches = await Task.detached(priority: .utility) {
+                nearby.compactMap { place -> (CommunityService.Place, RidePath.Position)? in
+                    guard let pos = path.position(place.coordinate), pos.offset < 1.5 else { return nil }
+                    return (place, pos)
+                }
+            }.value
+            for (place, pos) in matches {
+                let distance = pos.along + pos.offset * 1.25
+                guard distance <= reach else { continue }
+                let score = pos.offset - pos.along * 0.01
+                if score < best {
+                    best = score
+                    charger = place
+                    chargerAlong = pos.along
+                    chargerDistance = distance
+                    chargerArrival = percent - distance * consumption / cap * 100
                 }
             }
         }
-        let straight = max(0.1, dist(from, to))
         return RangePlan(name: name, destination: to, route: pts, km: km, ascent: ascent, descent: descent, windKmh: w.speed,
                          headwind: headwind, temperature: w.temp, wh: wh, startPercent: percent, arrivalPercent: arrival, reserve: reserve,
-                         charger: charger, routeFactor: max(1, km / straight))
+                         charger: charger, path: path, weatherAvailable: conditions != nil, elevationAvailable: elev.count == sample.count, approximateRoute: approximate,
+                         chargerAlong: chargerAlong, chargerDistance: chargerDistance, chargerArrival: chargerArrival)
     }
 
     nonisolated static func dist(_ a: CLLocationCoordinate2D, _ b: CLLocationCoordinate2D) -> Double {
@@ -111,22 +133,30 @@ enum RangePlanner {
         return out
     }
 
-    private static func wind(_ c: CLLocationCoordinate2D) async -> (speed: Double, from: Double, temp: Double) {
+    private static func wind(_ c: CLLocationCoordinate2D) async -> (speed: Double, from: Double, temp: Double)? {
         struct R: Decodable { struct C: Decodable { var temperature_2m: Double; var wind_speed_10m: Double; var wind_direction_10m: Double }; var current: C }
         let s = "https://api.open-meteo.com/v1/forecast?latitude=\(c.latitude)&longitude=\(c.longitude)&current=temperature_2m,wind_speed_10m,wind_direction_10m"
         guard let url = URL(string: s), let (d, _) = try? await URLSession.shared.data(from: url),
-              let r = try? JSONDecoder().decode(R.self, from: d) else { return (0, 0, 15) }
+              let r = try? JSONDecoder().decode(R.self, from: d) else { return nil }
         return (r.current.wind_speed_10m, r.current.wind_direction_10m, r.current.temperature_2m)
     }
 }
 
 struct RangePlannerSheet: View {
     var destination: CLLocationCoordinate2D?
+    var proposal: LocalGuide?
+    var destinationName: String?
     @Environment(AppState.self) private var app
     @Environment(\.dismiss) private var dismiss
     @State private var plan: RangePlan?
     @State private var busy = false
     @State private var useRoute = true
+    @AppStorage("gyra.rangeLocalOnly") private var localOnly = false
+    @State private var calculationID = UUID()
+    @State private var calculation: Task<Void, Never>?
+    private var targetAvailable: Bool {
+        (useRoute && app.activeRoute != nil) || proposal != nil || destination != nil
+    }
 
     var body: some View {
         ScrollView {
@@ -136,16 +166,33 @@ struct RangePlannerSheet: View {
                 if let r = app.activeRoute {
                     Toggle(L("rg.useRoute", ["n": r.name]), isOn: $useRoute).font(.subheadline)
                 }
+                if !useRoute || app.activeRoute == nil {
+                    Text(proposal?.name ?? destinationName ?? "Centre de la carte").font(.headline)
+                }
+                Toggle("Calcul local uniquement", isOn: $localOnly)
+                Text(localOnly ? "Sans requête d’itinéraire, de relief ou de météo pour ce calcul. Sans tracé, la distance est approximative." : "Le calcul peut interroger un service d’itinéraire et Open-Meteo avec les coordonnées du parcours.")
+                    .font(.footnote).foregroundStyle(Theme.fg2)
                 Button {
-                    Task { await compute() }
+                    calculation?.cancel()
+                    calculation = Task { await compute() }
                 } label: { Label(busy ? L("rg.busy") : L("rg.go"), systemImage: "battery.75percent") }
-                .buttonStyle(.gyraPrimary).disabled(busy || app.location.location == nil || !app.rangeConfigured)
+                .buttonStyle(.gyraPrimary).disabled(busy || !targetAvailable || app.location.location == nil || app.planningPercent == nil)
                 if !app.rangeConfigured { Text("Vérifie la série et la capacité dans le Garage pour calculer l’arrivée.").foregroundStyle(Theme.warn) }
                 if app.location.location == nil { Text(L("rg.noGps")).font(.caption).foregroundStyle(Theme.warn) }
-                if let p = plan { result(p) }
+                if app.rangeConfigured && app.planningPercent == nil {
+                    Text("En attente d’un niveau de batterie fiable.").foregroundStyle(Theme.warn)
+                } else if !app.isConnected, let date = app.currentWheel.lastBatteryAt, let pct = app.planningPercent {
+                    Text("Dernier niveau connu · \(nf(pct)) % · \(date.formatted())").font(.caption)
+                }
+                if let p = plan, app.planningPercent != nil { result(p) }
             }
             .padding(20)
         }
+        .onChange(of: app.currentWheel.id) { _, _ in invalidate() }
+        .onChange(of: app.activeRoute?.id) { _, _ in invalidate() }
+        .onChange(of: localOnly) { _, _ in invalidate() }
+        .onChange(of: useRoute) { _, _ in invalidate() }
+        .onDisappear { invalidate() }
         .background(Theme.ink2)
     }
 
@@ -156,6 +203,11 @@ struct RangePlannerSheet: View {
                 Text(p.arrivalPercent > 0 ? "\(nf(p.arrivalPercent)) %" : L("rg.notEnough")).font(.num(40)).foregroundStyle(ok ? Theme.ok : Theme.crit)
                 Spacer()
                 Pill(text: ok ? L("rg.ok") : L("rg.short"), tone: ok ? .ok : .warn)
+            }
+            if !p.weatherAvailable { Text("Météo indisponible. Calcul sans correction de vent ou de froid.").font(.caption) }
+            if !p.elevationAvailable { Text("Relief indisponible. Dénivelé exclu du calcul.").font(.caption) }
+            if p.approximateRoute {
+                Text("Itinéraire indisponible. Distance estimée à partir de la ligne droite.").font(.caption).foregroundStyle(Theme.warn)
             }
             Text("Réserve · \(nf(p.reserve)) %").font(.caption)
             Text(L("rg.arrival", ["s": nf(p.startPercent)])).font(.caption).foregroundStyle(Theme.fg3)
@@ -169,16 +221,20 @@ struct RangePlannerSheet: View {
             .frame(height: 200).clipShape(RoundedRectangle(cornerRadius: 18))
             HStack {
                 KV(label: L("rg.km"), value: nf(p.km, 1), unit: " km")
-                KV(label: L("rg.climb"), value: "+\(nf(p.ascent))", unit: " m")
+                KV(label: L("rg.climb"), value: p.elevationAvailable ? "+\(nf(p.ascent))" : "—", unit: " m")
                 KV(label: L("rg.energy"), value: nf(p.wh), unit: " Wh")
             }
             HStack {
-                KV(label: L("rg.wind"), value: nf(p.windKmh), unit: " km/h")
-                KV(label: L("rg.head"), value: (p.headwind >= 0 ? "+" : "") + nf(p.headwind), unit: " km/h")
-                KV(label: L("rg.temp"), value: nf(p.temperature), unit: " °C")
+                KV(label: L("rg.wind"), value: p.weatherAvailable ? nf(p.windKmh) : "—", unit: " km/h")
+                KV(label: L("rg.head"), value: p.weatherAvailable ? (p.headwind >= 0 ? "+" : "") + nf(p.headwind) : "—", unit: " km/h")
+                KV(label: L("rg.temp"), value: p.weatherAvailable ? nf(p.temperature) : "—", unit: " °C")
             }
             if let c = p.charger {
                 Label(L("rg.charge", ["n": c.name]), systemImage: "bolt.fill").font(.subheadline.weight(.semibold)).foregroundStyle(Theme.warn)
+                if let distance = p.chargerDistance, let pct = p.chargerArrival {
+                    Text("≈ \(nf(distance, 1)) km avec détour · \(nf(pct)) % à la prise").font(.subheadline)
+                    Text("Détour estimé. Accès et disponibilité à vérifier.").font(.caption).foregroundStyle(Theme.fg2)
+                }
             } else if !ok {
                 Label(L("rg.noCharger"), systemImage: "exclamationmark.triangle.fill").font(.subheadline).foregroundStyle(Theme.warn)
             }
@@ -190,16 +246,36 @@ struct RangePlannerSheet: View {
         .padding(16).pane()
     }
 
+    private func invalidate() {
+        calculation?.cancel()
+        calculation = nil
+        calculationID = UUID()
+        plan = nil
+        busy = false
+    }
+
     private func compute() async {
-        guard let me = app.location.location?.coordinate else { return }
+        guard let me = app.location.location?.coordinate, let pct = app.planningPercent else { return }
+        let id = app.currentWheel.id
+        let request = UUID()
+        calculationID = request
         busy = true
-        let route = useRoute ? app.activeRoute : nil
-        let dest = route?.coordinates.last ?? destination ?? me
+        plan = nil
+        let selected = useRoute
+        let active = selected ? app.activeRoute : nil
+        let route = active ?? proposal?.detail
+        var line = route?.coordinates
+        if let source = line, active != nil, app.routeIndex > 0, app.routeIndex < source.count {
+            line = [me] + Array(source.dropFirst(app.routeIndex))
+        }
+        guard let dest = line?.last ?? destination else { busy = false; return }
         let capacity = app.battery.capacityWh
-        plan = await RangePlanner.plan(from: me, to: dest, name: route?.name ?? L("rg.dest"),
-                                       route: route?.coordinates, whPerKm: app.battery.whPerKm, capacityWh: capacity,
-                                       percent: app.isConnected ? app.truePercent : app.currentWheel.lastBattery,
-                                       reserve: Double(app.currentWheel.rangeReserve ?? 5), places: app.community.places)
+        let computed = await RangePlanner.plan(from: me, to: dest, name: route?.name ?? destinationName ?? L("rg.dest"),
+                                       route: line, whPerKm: app.battery.whPerKm, capacityWh: capacity,
+                                       percent: pct,
+                                       reserve: Double(app.currentWheel.rangeReserve ?? 5), places: app.community.places, localOnly: localOnly)
+        guard request == calculationID else { return }
+        if app.currentWheel.id == id, app.planningPercent != nil, selected == useRoute, !Task.isCancelled { plan = computed }
         busy = false
     }
 }

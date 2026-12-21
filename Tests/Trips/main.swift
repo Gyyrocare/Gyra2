@@ -1,4 +1,5 @@
 import Foundation
+import CoreLocation
 
 let old = Data(#"{"t":0,"speed":15,"pwm":96,"voltage":80,"current":1}"#.utf8)
 let legacy = try JSONDecoder().decode(TripSample.self, from: old)
@@ -69,4 +70,40 @@ do {
     precondition(masked[0].gpsSpeed == nil && masked[0].altitude == nil)
     precondition(masked[2].gpsSpeed == 35 && masked[2].altitude == 80)
     print("PASS recording sections, BMS, electrical peaks, GPS masking")
+}
+
+do {
+    let a = CLLocationCoordinate2D(latitude: 50, longitude: 4)
+    let b = CLLocationCoordinate2D(latitude: 50.01, longitude: 4)
+    let c = CLLocationCoordinate2D(latitude: 50.01, longitude: 4.01)
+    let loop = RidePath([a,b,c,a])
+    let start = loop.position(a)!
+    let end = loop.position(a, previous: loop.km - 0.1)!
+    precondition(start.remaining > 2 && end.remaining < 0.001)
+    let line = RidePath([a,a,b], length: 1.4)
+    let point = line.position(.init(latitude: 50.005, longitude: 4.001))!
+    precondition(abs(point.remaining - 0.7) < 0.001)
+    precondition(point.offset > 0.06 && point.offset < 0.08)
+    precondition(RidePath([a,a]).position(a) == nil)
+    precondition(RidePath([]).position(a) == nil)
+    print("PASS route projection, loop start/end, offsets and missing geometry")
+}
+
+do {
+    var gps = GPSNoticeState()
+    let base = Date(timeIntervalSince1970: 1)
+    func feedGPS(_ sec: Double, _ moving: Bool, _ valid: Bool) -> GPSNoticeState.Event? {
+        gps.update(at: base.addingTimeInterval(sec), moving: moving, valid: valid)
+    }
+    precondition(feedGPS(0, true, false) == nil)
+    precondition(feedGPS(4, false, false) == nil)
+    precondition(feedGPS(6, true, false) == nil)
+    precondition(feedGPS(11, true, false) == .lost)
+    precondition(feedGPS(12, false, false) == nil)
+    precondition(feedGPS(13, true, false) == nil)
+    precondition(feedGPS(14, true, true) == nil)
+    precondition(feedGPS(15, true, false) == nil)
+    precondition(feedGPS(16, true, true) == nil)
+    precondition(feedGPS(18, true, true) == .restored)
+    print("PASS GPS notices and stop without a false restoration")
 }

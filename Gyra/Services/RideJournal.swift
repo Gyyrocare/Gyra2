@@ -84,7 +84,7 @@ final class RideJournal {
             chargeStart = nil
             if chargeOnly, let previous = lastCharge, now.timeIntervalSince(previous) >= 30 { stop(); return }
         }
-        guard active != nil, t.voltage > 0 else { return }
+        guard active != nil, t.voltage > 0 || profile == .gotway else { return }
         let interval = UserDefaults.standard.double(forKey: "log.interval")
         let delay = [0.2, 1, 5, 10].contains(interval) ? interval : 1
         if let last, now.timeIntervalSince(last) < delay { return }

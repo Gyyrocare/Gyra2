@@ -15,7 +15,7 @@ final class LocationService: NSObject, CLLocationManagerDelegate {
     @ObservationIgnored private var lastFix = Date()
 
     var gpsSpeedKmh: Double? {
-        guard let l = location, l.speed >= 0, l.horizontalAccuracy < 30, !gpsLost else { return nil }
+        guard let l = location, l.speed >= 0, (0..<30).contains(l.horizontalAccuracy), abs(l.timestamp.timeIntervalSinceNow) < 8, !gpsLost else { return nil }
         return l.speed * 3.6
     }
 
