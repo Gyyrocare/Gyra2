@@ -176,6 +176,11 @@ struct GarageView: View {
 
             GroupedList {
                 NavRow(icon: "bolt.batteryblock.fill", tone: .ok, title: L("g.secBattery"), subtitle: L("bat.health") + " · " + L("cells.title")) { batteryPage }
+                if app.hasWheel && app.wheel.state != .demo {
+                    NavRow(icon: "arrow.down.circle", tone: .cyan, title: "Mise à jour de la roue", subtitle: "Firmware · " + w.brand.displayName) {
+                        WheelFirmwarePage(device: w.id, brand: w.brand)
+                    }
+                }
                 NavRow(icon: "waveform.path.ecg", tone: .cyan, title: L("menu.tools"), subtitle: "Bluetooth · GPS · " + L("ridePlus.checks")) { diagnosticsPage }
                 NavRow(icon: "book.closed.fill", tone: .violet, title: L("menu.docs"), subtitle: L("menu.service") + " · " + L("cert.title")) { documentsPage }
                 NavRow(icon: "exclamationmark.triangle.fill", tone: .red, title: L("saf.title"), subtitle: L("saf.sub")) { SafetyView() }
@@ -834,5 +839,83 @@ private struct AutomaticConnectionOptions: View {
         } message: {
             Text("Le partage en direct et le journal CSV s’arrêtent. Le trajet en cours se termine après 90 s sans reconnexion. La recherche reste en pause jusqu’à sa reprise, une connexion manuelle ou un nouveau lancement.")
         }
+    }
+}
+
+private struct WheelFirmwarePage: View {
+    @Environment(AppState.self) private var app
+    let device: UUID
+    let brand: WheelBrand
+    @AppStorage private var previous: String
+
+    init(device: UUID, brand: WheelBrand) {
+        self.device = device
+        self.brand = brand
+        _previous = AppStorage(wrappedValue: "", "gyra.firmware." + device.uuidString + "." + brand.rawValue)
+    }
+
+    private var storeID: String? {
+        switch brand {
+        case .leaperkim: "6466134098"
+        case .gotway: "6762254331"
+        case .kingsong: "1497491652"
+        case .nosfet: "6754307336"
+        case .inmotion: "6762603280"
+        case .ninebot: "1484302191"
+        case .vesc: nil
+        }
+    }
+
+    private var sameWheel: Bool {
+        app.wheel.physicalConnection && app.wheel.deviceID == device && app.wheel.brand == brand
+    }
+    private var stationary: Bool {
+        let t = app.telemetry
+        return sameWheel && !app.wheel.stale && t.sampleReceived && t.speed == 0 &&
+            (0...1).contains(Date().timeIntervalSince(t.timestamp))
+    }
+    private var version: String? {
+        guard sameWheel, !app.wheel.stale else { return nil }
+        let t = app.telemetry
+        if let v = t.firmwareVersion?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !["", "0", "0.0.0", "Non reçu", "—"].contains(v) { return v }
+        if let code = t.firmwareCode, code > 0 { return String(code) }
+        return nil
+    }
+
+    var body: some View {
+        List {
+            Section("Identification · " + brand.displayName) {
+                if sameWheel, let model = app.telemetry.controllerModel {
+                    LabeledContent("Modèle reçu", value: model)
+                }
+                LabeledContent("Firmware reçu", value: version ?? "Indisponible")
+                if !previous.isEmpty {
+                    LabeledContent("Avant intervention", value: previous)
+                    if let version {
+                        Text(version == previous ? "Version identique" : "Version différente de la référence")
+                    }
+                }
+                Button("Mémoriser la version actuelle") {
+                    if stationary, let version { previous = version }
+                }.disabled(!stationary || version == nil)
+            }
+            Section("Mise à jour constructeur") {
+                Text("Gyra ne vérifie pas la disponibilité des mises à jour. L’application du fabricant vérifie la compatibilité et réalise l’installation sur les modèles pris en charge.")
+                if sameWheel {
+                    Button("Déconnecter la roue de Gyra") {
+                        if stationary { app.wheel.disconnect() }
+                    }.disabled(!stationary)
+                    if !stationary { Text("En attente de données récentes à l’arrêt.") }
+                } else if app.wheel.physicalConnection {
+                    Text("Une autre roue est connectée. Reviens au garage pour vérifier la sélection.")
+                } else if let storeID, let url = URL(string: "https://apps.apple.com/app/id" + storeID) {
+                    Link("Application " + brand.displayName + " sur l’App Store", destination: url)
+                } else {
+                    Text("Pour un contrôleur VESC, consulte le fabricant de la roue pour identifier le matériel et le logiciel adaptés.")
+                }
+                Text("Suis les consignes du fabricant. Une fois l’installation terminée, reconnecte la même roue à Gyra pour comparer les versions.")
+            }
+        }.navigationTitle("Firmware").navigationBarTitleDisplayMode(.inline)
     }
 }
