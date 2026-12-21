@@ -54,3 +54,11 @@ Référence locale Begode 1.0.52, HomeSettingActivity et HexUtil. Vérifications
 - Ninebot 55 AA utilise désormais le temps enregistré en relecture. Une tension invalide annule la mesure en attente. Lecture manuelle accessible depuis les réglages sur canal compatible.
 - VESC affiche la géométrie utilisée pour estimer vitesse et distance. Rejet des trames de tension non positive, du PWM hors plage et des distances absolues négatives. Aucun réglage constructeur écrit.
 - Neuf cas de référence numériques vérifiés séparément en Python. Syntaxe des cinq fichiers Swift vérifiée. Six assertions Swift ajoutées, non exécutées. Essais sur roues en attente.
+
+## 21 décembre 2026 — Mises à jour de Gyra
+
+- Canal de test commun via Gyyrocare/Gyra2, publication des deux paquets et du manifeste dans la même version. Première installation manuelle pour quitter l’ancien canal. Contrôle SHA-256 avant ouverture. Sur iOS, signature externe de l’IPA. Sur Android, contrôle du paquet, de la version et du certificat avant installation.
+- iOS, ventilation des charges entre mois et années, vibrations et alertes de réserve. Le premier essai sur Mac a échoué sur la fixture Aeon. Attente corrigée à 36S et tests Swift réussis au deuxième passage.
+- Android, lecture Ninebot, validation VESC, télémétrie BMS et commandes de phare selon le protocole. Aucun réglage automatique de vitesse ou de pédales à la connexion. Les réglages non validés restent en lecture seule, y compris l’inclinaison Xeno 504005. Firmware via constructeur.
+- Essais matériels à faire sur téléphone et roue, dont reconnexion, valeurs BMS et installation par-dessus une version antérieure.
+- Version gyra-112 publiée sur https://github.com/Gyyrocare/Gyra2/releases/tag/gyra-112 après succès du run 50892651253 et des 21 tests Android. Certificat APK identique au 105. Manifeste latest et deux téléchargements publics revérifiés sans authentification, empreintes et fichiers identiques aux originaux. Pour chaque future compilation destinée aux tests, publier le lot via work/publish_test_build.py puis contrôler via work/verify_gyra_release.py.
