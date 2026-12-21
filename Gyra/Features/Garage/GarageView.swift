@@ -102,12 +102,7 @@ struct GarageView: View {
                 if app.isConnected { PackComparison(t: app.telemetry) }
             }
             if !app.settings.knownWheels.isEmpty {
-                DisclosureGroup("Reconnexion Bluetooth") {
-                    ForEach(app.settings.knownWheels) { saved in
-                        LabeledContent(saved.displayName, value: app.wheel.reconnectStatus(for: saved.id))
-                    }
-                    Text("Une déconnexion manuelle met la recherche en pause. L’état affiché décrit la demande Bluetooth en cours.").font(.caption)
-                }.padding().pane()
+                AutomaticConnectionOptions()
             }
             SectionHeader(title: L("g.secBattery"))
             if app.hasWheel {
@@ -730,5 +725,67 @@ private struct AdditionalRideLimits: View {
         }
         .onChange(of: floorText) { _, _ in saved = false }
         .onChange(of: ceilingText) { _, _ in saved = false }
+    }
+}
+
+private struct AutomaticConnectionOptions: View {
+    @State private var confirmDisconnect = false
+    @State private var pendingConnection: UUID?
+    @Environment(AppState.self) private var app
+
+    var body: some View {
+        let wheels = app.settings.knownWheels
+        let enabled = wheels.filter { $0.automaticConnection != false }.count
+        DisclosureGroup("Reconnexion Bluetooth · \(enabled)/\(wheels.count)") {
+            VStack(alignment: .leading, spacing: 12) {
+                ForEach(wheels) { saved in
+                    Toggle(isOn: Binding(get: { saved.automaticConnection != false },
+                                         set: { app.setAutomaticConnection($0, for: saved.id) })) {
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text(saved.displayName).font(.headline)
+                            Text(app.wheel.reconnectStatus(for: saved.id))
+                                .font(.caption).foregroundStyle(Theme.fg2)
+                        }
+                    }
+                }
+                if enabled == 0 {
+                    Text("Recherche automatique désactivée. Les roues restent disponibles dans le sélecteur.").font(.caption)
+                } else if app.wheel.automaticSearchPaused {
+                    Button("Reprendre la recherche automatique") { app.wheel.resumeAutomaticSearch() }
+                        .buttonStyle(.gyraSecondary)
+                }
+                Text("La première roue autorisée qui répond se connecte. Désactiver une roue garde la liaison en cours et empêche sa prochaine connexion automatique.")
+                    .font(.caption).foregroundStyle(Theme.fg2)
+                if app.wheel.physicalConnection {
+                    Button("Déconnecter la roue et suspendre la recherche", role: .destructive) {
+                        pendingConnection = app.wheel.connectionID
+                        confirmDisconnect = true
+                    }.disabled(app.wheel.hasSample && !app.wheel.stale && app.telemetry.speed >= 1)
+                } else if app.wheel.state == .connecting {
+                    Button("Annuler la connexion") {
+                        pendingConnection = app.wheel.connectionID
+                        confirmDisconnect = true
+                    }
+                } else if enabled > 0 && !app.wheel.automaticSearchPaused && app.wheel.state != .demo {
+                    Button("Suspendre la recherche") {
+                        guard !app.wheel.physicalConnection, app.wheel.state != .connecting else { return }
+                        app.wheel.disconnect()
+                    }
+                }
+                Button("Choisir une roue manuellement") { app.showWheelPicker = true }
+                    .buttonStyle(.gyraSecondary)
+            }.padding(.top, 12)
+        }.padding().pane()
+        .confirmationDialog("Déconnecter la roue ?", isPresented: $confirmDisconnect, titleVisibility: .visible) {
+            Button("Déconnecter", role: .destructive) {
+                guard pendingConnection == app.wheel.connectionID,
+                      app.wheel.physicalConnection || app.wheel.state == .connecting,
+                      !app.wheel.hasSample || app.wheel.stale || app.telemetry.speed < 1 else { return }
+                app.wheel.disconnect()
+            }
+            Button("Annuler", role: .cancel) {}
+        } message: {
+            Text("Le partage en direct et le journal CSV s’arrêtent. Le trajet en cours se termine après 90 s sans reconnexion. La recherche reste en pause jusqu’à sa reprise, une connexion manuelle ou un nouveau lancement.")
+        }
     }
 }

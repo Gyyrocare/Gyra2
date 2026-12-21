@@ -314,6 +314,8 @@ struct KnownWheel: Codable, Identifiable, Hashable {
     var profileWarnings: [String: WheelWarnings]?
     var lastProfile: String?
     var batteryHistory: [PackSnapshot]?
+    /// Les anciennes fiches sans préférence gardent la reconnexion automatique.
+    var automaticConnection: Bool?
     var batteryModelID: String?
     var manualPackName: String?
     var capacityChosen: Bool?

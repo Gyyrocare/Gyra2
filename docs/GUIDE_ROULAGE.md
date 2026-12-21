@@ -62,3 +62,13 @@ Les notifications de coupure et reprise sont facultatives et communes aux roues.
 Pour aider au diagnostic, choisir « Incidents uniquement » ou la liste complète puis préparer le JSON. Les horaires, mesures, codes et compteurs y figurent. Le fichier ne contient ni coordonnées, ni nom de roue, ni identifiant Bluetooth. Aucun envoi automatique. La suppression depuis cet écran ne concerne que le journal d’événements de la roue sélectionnée.
 
 Pour un essai à l’arrêt sur V8 puis P6, vérifier le protocole et le délai de première mesure, déconnecter volontairement la roue puis vérifier le type d’événement. Reconnecter et vérifier que chaque roue conserve son historique.
+
+## Reconnexion de plusieurs roues
+
+Dans Garage → Reconnexion Bluetooth, activer les roues que Gyra peut rechercher automatiquement. Les anciennes fiches gardent leur réglage automatique par défaut. Une roue désactivée reste visible dans le sélecteur manuel. Modifier cette préférence pendant une connexion ne coupe pas la liaison en cours.
+
+Si plusieurs roues sont autorisées, la première qui répond est retenue. Si iOS restaure plusieurs connexions déjà établies à la fois, Gyra privilégie celle utilisée le plus récemment parmi les roues autorisées. La connexion active ne bascule pas automatiquement vers une deuxième roue.
+
+« Suspendre la recherche » arrête les demandes en attente pour la session. « Reprendre la recherche automatique » les réactive. Pour exclure une roue durablement, désactiver son interrupteur. Après une déconnexion manuelle, le journal CSV et le partage en direct sont arrêtés. Le trajet peut reprendre sur la même roue avant le délai de 90 secondes.
+
+Pour les essais, autoriser la V8 seule, puis la P6 seule. Allumer les deux et contrôler que la roue exclue reste disponible en sélection manuelle. Réactiver les deux, essayer une reprise après coupure Bluetooth et vérifier le journal des événements. Refaire le test avec l’écran verrouillé. La reprise en arrière-plan dépend de l’exécution accordée par iOS.

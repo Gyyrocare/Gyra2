@@ -212,6 +212,18 @@ final class NinebotLegacyProtocol: WheelProtocol {
 }
 
 struct GarageReconnect {
+    static func enabled(_ wheels: [KnownWheel]) -> [UUID] {
+        var seen = Set<UUID>()
+        return wheels.sorted { $0.lastSeen > $1.lastSeen }.compactMap { wheel in
+            guard seen.insert(wheel.id).inserted, wheel.automaticConnection != false else { return nil }
+            return wheel.id
+        }
+    }
+
+    static func needsScan(known: [UUID], saved: Bool, pending: Set<UUID>) -> Bool {
+        !saved || known.contains { !pending.contains($0) }
+    }
+
     static func candidates(known: [UUID], available: Set<UUID>, pending: Set<UUID>,
                            active: UUID?, paused: Bool) -> [UUID] {
         guard active == nil, !paused else { return [] }

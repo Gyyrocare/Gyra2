@@ -945,3 +945,24 @@ do {
     check(back.map({ $0.0 }) == [.resumed, .cleared] && back.first?.1 == 6, "signal recovery and code cleared")
     check(!LinkEnd.manual.unexpected && !LinkEnd.switched.unexpected && LinkEnd.lost.unexpected, "intentional disconnects excluded")
 }
+
+do {
+    var a = wheelA
+    a.id = garageA
+    a.automaticConnection = nil
+    a.lastSeen = Date(timeIntervalSince1970: 1)
+    var b = a
+    b.id = garageB
+    b.lastSeen = Date(timeIntervalSince1970: 2)
+    check(GarageReconnect.enabled([a,b]) == [garageB,garageA], "existing garage reconnects newest first")
+    b.automaticConnection = false
+    let ids = GarageReconnect.enabled([a,b])
+    check(ids == [garageA], "manual-only wheel excluded")
+    check(!GarageReconnect.accept(garageB, known: ids, pending: [garageB], active: nil, paused: false), "late callback after opt-out")
+    check(!GarageReconnect.needsScan(known: [], saved: true, pending: []), "all manual means no background discovery")
+    check(GarageReconnect.needsScan(known: [], saved: false, pending: []), "initial discovery remains available")
+    check(!GarageReconnect.needsScan(known: ids, saved: true, pending: [garageA]), "cached request needs no scan")
+    check(GarageReconnect.needsScan(known: ids, saved: true, pending: []), "uncached allowed wheel still discoverable")
+    let restored = try JSONDecoder().decode(KnownWheel.self, from: JSONEncoder().encode(b))
+    check(restored.automaticConnection == false, "manual-only persists")
+}

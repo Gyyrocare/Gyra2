@@ -116,17 +116,19 @@ final class WheelManager: NSObject {
 
     /// Roues connues (fournies par le garage) : reconnexion automatique dès qu’elles s’allument.
     private var knownIDs: [UUID] = []
-    @ObservationIgnored private var garageNames: [UUID: String] = [:]
+    private var garageNames: [UUID: String] = [:]
     private var waiting: [UUID: CBPeripheral] = [:]
     @ObservationIgnored private var restored: [CBPeripheral] = []
     private var retryAfter: [UUID: Date] = [:]
 
     func updateGarage(_ wheels: [KnownWheel]) {
         let ordered = wheels.sorted { $0.lastSeen > $1.lastSeen }
+        let wasEmpty = garageNames.isEmpty
         garageNames = Dictionary(ordered.map { ($0.id, $0.name) }, uniquingKeysWith: { first, _ in first })
-        let ids = ordered.map(\.id)
-        guard ids != knownIDs else { return }
+        let ids = GarageReconnect.enabled(wheels)
+        guard ids != knownIDs || wasEmpty != garageNames.isEmpty else { return }
         knownIDs = ids
+        retryAfter = retryAfter.filter { ids.contains($0.key) }
         for id in Array(waiting.keys) where !ids.contains(id) {
             if let p = waiting.removeValue(forKey: id) { central?.cancelPeripheralConnection(p) }
         }
@@ -156,9 +158,20 @@ final class WheelManager: NSObject {
     @ObservationIgnored private var sniff: [UInt8] = []
     @ObservationIgnored private var queue: [Data] = []
     private var manualDisconnect: Bool { session.manual }
+    var automaticSearchPaused: Bool { state != .demo && manualDisconnect }
+
+    func resumeAutomaticSearch() {
+        guard automaticSearchPaused, peripheral == nil, !pickerOpen, !knownIDs.isEmpty else { return }
+        session = BLESession()
+        retryAfter.removeAll()
+        start(demo: false)
+        if state == .off || state == .unauthorized { reconnectKnown() }
+    }
+
     func reconnectStatus(for id: UUID) -> String {
         if state == .demo { return "Simulation" }
         if state == .connected, deviceID == id { return stale ? "Signal perdu" : "Connectée" }
+        if garageNames[id] != nil && !knownIDs.contains(id) { return "Connexion manuelle" }
         if pickerOpen || manualDisconnect { return "En pause" }
         guard central?.state == .poweredOn else { return "Bluetooth indisponible" }
         if peripheral != nil { return "Connexion en cours ou autre roue active" }
@@ -495,7 +508,7 @@ final class WheelManager: NSObject {
         Task { [weak self] in
             try? await Task.sleep(for: .seconds(8))
             guard let self, !self.pickerOpen else { return }
-            if self.state == .scanning && (self.knownIDs.isEmpty || self.knownIDs.contains(where: { self.waiting[$0] == nil })) { return }
+            if self.state == .scanning && GarageReconnect.needsScan(known: self.knownIDs, saved: !self.garageNames.isEmpty, pending: Set(self.waiting.keys)) { return }
             self.central?.stopScan()
         }
     }
@@ -523,6 +536,7 @@ final class WheelManager: NSObject {
 
     func disconnect() {
         session.stop()
+        retryAfter.removeAll()
         cancelWaiting()
         central?.stopScan()
         if let p = peripheral {
@@ -713,7 +727,12 @@ final class WheelManager: NSObject {
               let central, central.state == .poweredOn else { return }
         let now = Date()
         retryAfter = retryAfter.filter { $0.value > now }
-        let cached = central.retrievePeripherals(withIdentifiers: knownIDs)
+        if knownIDs.isEmpty && !garageNames.isEmpty {
+            if central.isScanning { central.stopScan() }
+            state = .idle
+            return
+        }
+        let cached: [CBPeripheral] = knownIDs.isEmpty ? [] : central.retrievePeripherals(withIdentifiers: knownIDs)
         let candidates = GarageReconnect.candidates(known: knownIDs,
             available: Set(cached.map(\.identifier)), pending: Set(waiting.keys).union(retryAfter.keys),
             active: peripheral?.identifier, paused: manualDisconnect || pickerOpen)
@@ -725,7 +744,7 @@ final class WheelManager: NSObject {
             // A pending Core Bluetooth request survives suspension without a polling timer.
             central.connect(p, options: nil)
         }
-        if knownIDs.isEmpty || knownIDs.contains(where: { waiting[$0] == nil }) {
+        if GarageReconnect.needsScan(known: knownIDs, saved: !garageNames.isEmpty, pending: Set(waiting.keys)) {
             if !central.isScanning { scan() }
         } else if central.isScanning { central.stopScan() }
     }
@@ -877,7 +896,7 @@ extension WheelManager: CBCentralManagerDelegate, CBPeripheralDelegate {
                         p.delegate = self
                     }
                 }
-                if let p = resumed.first(where: { waiting[$0.identifier] === $0 && $0.state == .connected }) {
+                if let p = knownIDs.compactMap({ waiting[$0] }).first(where: { $0.state == .connected }) {
                     self.centralManager(central, didConnect: p)
                 } else if let p = peripheral, p.state == .connected, !manualDisconnect {
                     if deviceID == nil { self.centralManager(central, didConnect: p) }
@@ -909,7 +928,7 @@ extension WheelManager: CBCentralManagerDelegate, CBPeripheralDelegate {
             let hint = WheelCatalog.guess(name: name).brand
             let services = advertisementData[CBAdvertisementDataServiceUUIDsKey] as? [CBUUID] ?? []
             let serial = services.contains { [BLEIDs.serialService, BLEIDs.inmoWriteService, BLEIDs.nusService].contains($0) }
-            let likely = serial || hint != nil || knownIDs.contains(id) || previous?.likelyWheel == true
+            let likely = serial || hint != nil || garageNames[id] != nil || previous?.likelyWheel == true
             let d = Discovered(id: id, name: name, rssi: RSSI.intValue, brand: hint, likelyWheel: likely, systemConnected: previous?.systemConnected == true)
             if let index {
                 if discovered[index].name != name || discovered[index].likelyWheel != likely || abs(discovered[index].rssi - d.rssi) >= 5 { discovered[index] = d }

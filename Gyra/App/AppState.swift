@@ -797,6 +797,11 @@ final class AppState: GyraIntentHandling {
         sound.setEngine(on: on, style: settings.engineStyle)
     }
 
+    func setAutomaticConnection(_ enabled: Bool, for id: UUID) {
+        guard let index = settings.knownWheels.firstIndex(where: { $0.id == id }) else { return }
+        settings.knownWheels[index].automaticConnection = enabled
+    }
+
     func switchWheel(_ id: UUID) {
         guard !wheel.physicalConnection || wheel.deviceID == id else {
             showWheelPicker = true
