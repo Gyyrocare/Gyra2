@@ -245,6 +245,9 @@ final class VeteranProtocol: WheelProtocol {
         var cells: [Double]
     }
     private var cycles: [Int: PackCycle] = [:]
+    // Only the offline recording reader installs this observer.
+    var onRecordedPage: ((Bytes) -> Void)?
+    var hasPartialPage: Bool { !buf.isEmpty }
 
     func feed(_ data: Data, into t: inout Telemetry, cells: Int) -> Bool {
         buf += data
@@ -324,6 +327,7 @@ final class VeteranProtocol: WheelProtocol {
             // Le courant batterie n’est pas envoyé : estimation à partir du courant moteur.
             t.currentEstimated = true
             t.current = t.phaseCurrent * t.pwm / 100
+            onRecordedPage?(f)
             readPackSensors(f, into: &t)
             readCells(f, total: total, into: &t)
             t.sampleReceived = true

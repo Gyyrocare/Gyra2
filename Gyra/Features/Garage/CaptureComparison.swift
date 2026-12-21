@@ -123,6 +123,21 @@ struct ControllerReadings {
     }
 }
 
+extension BLERecording.Reading {
+    var tiltReport: String? {
+        guard profile == .nosfet else { return nil }
+        if let match = tiltEvidence {
+            let from = nf(Double(match.originalHundredths) / 100, 2)
+            let to = nf(Double(match.targetTenths) / 10, 1)
+            return "Firmware \(match.firmware) · \(from)° → \(to)° · deux lectures concordantes en \(match.delayMS) ms. Ce constat ne débloque aucune commande."
+        }
+        if tiltWriteSeen {
+            return "Inclinaison non vérifiée. Il faut une seule écriture encadrée de lectures à l’arrêt sur le même firmware."
+        }
+        return "Lecture seule. Cette capture ne contient aucune écriture de réglage."
+    }
+}
+
 /// Read only. No reference to WheelManager or the active peripheral.
 struct CaptureComparison: View {
     private struct Sample {
@@ -141,7 +156,8 @@ struct CaptureComparison: View {
                                       p6Settings: reading.p6, vSettings: reading.modern).rows(archive: true)
             rows = fields
             reference = ControllerReference(rows: fields)
-            quality = "\(reading.stats.decoded) décodées · \(reading.stats.rejected) rejetées · \(reading.stats.checksumErrors) erreurs de contrôle"
+            let report = reading.tiltReport.map { "\n" + $0 } ?? ""
+            quality = "\(reading.stats.decoded) décodées · \(reading.stats.rejected) rejetées · \(reading.stats.checksumErrors) erreurs de contrôle" + report
         }
     }
 

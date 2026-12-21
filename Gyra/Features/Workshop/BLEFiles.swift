@@ -119,10 +119,15 @@ struct BLEFiles: View {
                 let bytes = try handle.read(upToCount: 4000001) ?? Data()
                 guard bytes.count <= 4000000 else { throw BLERecording.Failure.invalid }
                 let log = try JSONDecoder().decode(BLERecording.self, from: bytes)
-                let (t, stats) = try log.replay()
+                let reading = try log.inspect()
+                let (t, stats) = (reading.telemetry, reading.stats)
                 message = "\(stats.decoded) décodées, \(stats.rejected) rejetées"
                 if t.sampleReceived { message += " • \(nf(t.voltage, 2)) V • \(nf(t.speed, 1)) km/h" }
                 if let model = t.controllerModel { message += "\n" + model + " · " + (t.firmwareVersion ?? "—") }
+                if let report = reading.tiltReport { message += "\n" + report }
+                if let angle = t.pedalTiltDegrees {
+                    message += "\nInclinaison reçue · " + nf(angle, 2) + "°"
+                }
                 for kind in KSDecoration.allCases {
                     if let state = t.decorations[kind] {
                         message += "\n" + kind.rawValue + (state.enabled ? " actif" : " inactif")

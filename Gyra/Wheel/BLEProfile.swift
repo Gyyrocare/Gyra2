@@ -67,7 +67,73 @@ struct BLERecording: Codable {
         return (reading.telemetry, reading.stats)
     }
 
+    // A trace can demonstrate correspondence, never authorize live writes.
+    struct TiltEvidence: Equatable {
+        let firmware: Int
+        let originalHundredths: Int
+        let targetTenths: Int
+        let delayMS: Int
+    }
+
+    private struct TiltAudit {
+        var before: (code: Int, angle: Int, time: Int)?
+        var command: (tenths: Int, time: Int)?
+        var firstMatch: Int?
+        var result: TiltEvidence?
+        var excluded = false
+        var sawWrite = false
+
+        mutating func write(_ bytes: [UInt8], time: Int, split: Bool) {
+            defer { sawWrite = true }
+            guard !sawWrite, !split, let before, time > before.time, time - before.time <= 3000,
+                  bytes.count == 16,
+                  bytes.starts(with: [0x4C,0x6B,0x41,0x70,16,1,128,128,128,128,128]),
+                  VeteranProtocol.crc32(bytes.dropLast(4)) == UInt32(Bytes(bytes).u32be(12)) else {
+                excluded = true
+                return
+            }
+            let target = Int(Int8(bitPattern: bytes[11]))
+            guard (-80...80).contains(target), before.angle != target * 10 else {
+                excluded = true
+                return
+            }
+            command = (target, time)
+        }
+
+        mutating func page(_ f: Bytes, time: Int) {
+            guard !excluded else { return }
+            // No unit conversion is attempted for a different protocol revision.
+            let code = Int(f[30]) << 16 | f.u16be(28)
+            guard f.count >= 51, (501...504).contains(code / 1000), code % 100 != 0,
+                  f.u16be(4) > 0, f.s16be(6) == 0,
+                  before == nil || before?.code == code else {
+                excluded = true
+                return
+            }
+            guard f[46] == 0 || f[46] == 4 else { return }
+            guard f.count >= 73, (-800...800).contains(f.s16be(67)) else { excluded = true; return }
+            let angle = f.s16be(67)
+            guard let command, let before else {
+                self.before = (code, angle, time)
+                return
+            }
+            guard time > command.time else { return }
+            if angle != command.tenths * 10 {
+                if firstMatch != nil || angle != before.angle { excluded = true }
+                return
+            }
+            guard result == nil, time - command.time <= 12000 else { return }
+            if let firstMatch {
+                guard time > firstMatch else { return }
+                result = TiltEvidence(firmware: code, originalHundredths: before.angle,
+                                      targetTenths: command.tenths, delayMS: time - command.time)
+            } else { firstMatch = time }
+        }
+    }
+
     struct Reading {
+        let tiltEvidence: TiltEvidence?
+        let tiltWriteSeen: Bool
         let telemetry: Telemetry
         let stats: DecoderStats
         let profile: BLEProfile?
@@ -83,16 +149,29 @@ struct BLERecording: Codable {
         var pending = [UInt8]()
         var t = Telemetry()
         var last = 0
+        var audit = TiltAudit()
         for frame in frames {
             guard frame.t >= last, ["<",">"].contains(frame.d), frame.hex.utf8.count <= 3072 else { throw Failure.invalid }
             last = frame.t
             let time = Date(timeIntervalSinceReferenceDate: Double(frame.t) / 1000)
-            if frame.d == ">", !(decoder is KingsongProtocol) { continue }
+            if frame.d == ">", selected == .nosfet,
+               !frame.hex.split(separator: " ").allSatisfy({ $0.count == 2 && $0.allSatisfy { $0.isHexDigit } }) {
+                audit.sawWrite = true
+                audit.excluded = true
+                continue
+            }
+            if frame.d == ">", !(decoder is KingsongProtocol), selected != .nosfet {
+                if selected == nil { audit.excluded = true }
+                continue
+            }
             let bytes = try frame.hex.split(separator: " ").map { token -> UInt8 in
                 guard token.count == 2, let value = UInt8(token, radix: 16) else { throw Failure.invalid }
                 return value
             }
             if frame.d == ">" {
+                if selected == .nosfet, let veteran = decoder as? VeteranProtocol {
+                    audit.write(bytes, time: frame.t, split: veteran.hasPartialPage)
+                }
                 (decoder as? KingsongProtocol)?.didSend(Data(bytes), at: time)
                 continue
             }
@@ -105,13 +184,21 @@ struct BLERecording: Codable {
             if let ks = decoder as? KingsongProtocol {
                 _ = ks.feed(Data(pending), into: &t, cells: cells, at: time)
             } else {
-                _ = decoder.feed(Data(pending), into: &t, cells: cells)
+                if selected == .nosfet, let veteran = decoder as? VeteranProtocol {
+                    veteran.onRecordedPage = { audit.page($0, time: frame.t) }
+                    _ = veteran.feed(Data(pending), into: &t, cells: cells)
+                    veteran.onRecordedPage = nil
+                } else {
+                    _ = decoder.feed(Data(pending), into: &t, cells: cells)
+                }
             }
             pending.removeAll()
         }
         guard let decoder else { throw Failure.unknown }
         let v2 = decoder as? InMotionV2Protocol
-        return Reading(telemetry: t, stats: decoder.stats, profile: selected,
+        let usable = !audit.excluded && decoder.stats.rejected == 0 && decoder.stats.checksumErrors == 0
+        return Reading(tiltEvidence: usable ? audit.result : nil, tiltWriteSeen: audit.sawWrite,
+                       telemetry: t, stats: decoder.stats, profile: selected,
                        legacy: (decoder as? InMotionV1Protocol)?.settings,
                        p6: v2?.settings, modern: v2?.vSettings)
     }

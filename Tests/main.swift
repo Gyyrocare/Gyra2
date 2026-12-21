@@ -1263,3 +1263,37 @@ do {
     receiveSensorPage(8)
     check(sample.packTemperatures.isEmpty && sample.packCurrentMagnitude.isEmpty, "firmware clears pack sensors")
 }
+
+do {
+    typealias Frame = BLERecording.Frame
+    func angleFrame(_ time: Int, _ angle: Int, code: Int = 504005, moving: Bool = false) -> Frame {
+        var b = [UInt8](repeating: 0, count: 87)
+        b.replaceSubrange(0..<4, with: [0xDC,0x5A,0x5C,83])
+        b[4] = 45; b[7] = moving ? 5 : 0
+        b[28] = UInt8(truncatingIfNeeded: code >> 8)
+        b[29] = UInt8(truncatingIfNeeded: code)
+        b[30] = UInt8(truncatingIfNeeded: code >> 16)
+        b[67] = UInt8(truncatingIfNeeded: angle >> 8)
+        b[68] = UInt8(truncatingIfNeeded: angle)
+        seal(&b)
+        return Frame(t: time, d: "<", hex: b.map { String(format: "%02X", $0) }.joined(separator: " "))
+    }
+    func evidence(_ rows: [Frame]) throws -> BLERecording.TiltEvidence? {
+        try BLERecording(profile: .nosfet, name: "test", cells: 30, frames: rows).inspect().tiltEvidence
+    }
+    let before = angleFrame(0, 0)
+    let command = Frame(t: 80, d: ">", hex: "4c 6b 41 70 10 01 80 80 80 80 80 fb d4 88 02 98")
+    let first = angleFrame(200, -50)
+    let second = angleFrame(300, -50)
+    let match = try evidence([before, command, first, second])
+    check(match?.targetTenths == -5 && match?.delayMS == 220 && match?.firmware == 504005, "offline tilt correspondence")
+    let broken = Frame(t: 80, d: ">", hex: String(command.hex.dropLast()) + "9")
+    for rows in [[before, first, second], [before, broken, first, second], [before, command, first],
+                 [before, command, command, first, second], [before, command, first, angleFrame(300, -50, code: 504006)],
+                 [before, command, first, angleFrame(300, -50, moving: true)],
+                 [before, command, first, second, angleFrame(500, 0)],
+                 [before, command, first, angleFrame(15000, -50)]] {
+        let rejected = try evidence(rows)
+        check(rejected == nil, "inconclusive recording")
+    }
+}

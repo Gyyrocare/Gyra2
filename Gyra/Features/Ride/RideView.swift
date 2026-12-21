@@ -870,7 +870,11 @@ private struct NosfetAngleGuide: View {
     var body: some View {
         DisclosureGroup("Inclinaison · " + reading.model) {
             VStack(alignment: .leading, spacing: 10) {
-                Text("Gyra lit l’angle avant/arrière. Mémorise la valeur, règle la roue à l’arrêt puis reconnecte-la pour comparer.")
+                Text("À l’arrêt, mémorise la valeur avant de modifier l’inclinaison. Dans NOSFET, cherche « Angle Adjustment ». Reconnecte ensuite la même roue à Gyra pour comparer.")
+                Text("« Side Tilt Angle Protection » règle la coupure latérale. « Gyroscope Calibration » lance un calibrage distinct.").foregroundStyle(Theme.fg2)
+                if reading.canRecord, let url = URL(string: "https://apps.apple.com/app/id6754307336") {
+                    Link("NOSFET sur l’App Store", destination: url)
+                }
                 if reading.model == "Xeno" {
                     Text("Sur l’écran de la Xeno, maintiens ◀ jusqu’au bip. Sélectionne ANG avec ▲ et ▼, puis maintiens ◀ jusqu’au bip. Ajuste avec ▲ et ▼ et valide par un appui court sur ◀ dans le menu.")
                     Text("CAL sert au calibrage du gyroscope.").foregroundStyle(Theme.warn)
@@ -879,9 +883,11 @@ private struct NosfetAngleGuide: View {
                     }
                 }
                 let parts = saved.split(separator: "|")
-                if parts.count == 2, let original = Double(parts[0]), let marked = Double(parts[1]) {
+                if parts.count == 2, let original = Double(parts[0]), (-8...8).contains(original),
+                   let marked = Double(parts[1]), marked.isFinite, (0...Date().timeIntervalSince1970).contains(marked) {
                     LabeledContent("Référence", value: nf(original, 2) + "°")
-                    if let stamp = reading.stamp, stamp.timeIntervalSince1970 > marked, let angle = reading.angle {
+                    LabeledContent("Mémorisée le", value: Date(timeIntervalSince1970: marked).formatted(date: .abbreviated, time: .shortened))
+                    if reading.canRecord, let stamp = reading.stamp, stamp.timeIntervalSince1970 > marked, let angle = reading.angle {
                         LabeledContent("Variation mesurée", value: nf(angle - original, 2) + "°")
                     } else { Text("En attente d’une nouvelle lecture…") }
                 }
