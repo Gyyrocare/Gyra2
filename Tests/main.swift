@@ -1485,3 +1485,22 @@ do {
     measure(22, tilt: 801)
     check(sample.nosfetStoppedTilt == nil && sample.pedalTiltDegrees == nil, "out of range tilt clears pair")
 }
+
+do {
+    var sample = Telemetry()
+    let short = VeteranWriteOptions(direct: 20, acknowledged: 0)
+    let extended = VeteranWriteOptions(direct: 20, acknowledged: 28)
+    var page = [UInt8](repeating: 0, count: 87)
+    page[46] = 8; page[55] = 30; page[63] = 30
+    sample.controllerModel = "Xeno"; sample.firmwareCode = 504005
+    let s = VeteranSettings(Bytes(page), firmware: 504005, brand: .nosfet)!
+    sample.veteranSettings = s
+    check(NosfetControl.beeper.blocked(sample, writes: short, now: s.received) == .channel(28), "Xeno beeper write size")
+    check(NosfetControl.unit.blocked(sample, writes: short, now: s.received) == .channel(23), "Xeno unit write size")
+    for option in NosfetControl.allCases {
+        check(option.blocked(sample, writes: extended, now: s.received) == nil, "Xeno acknowledged fallback")
+        check(option.blocked(sample, writes: short, now: s.received.addingTimeInterval(16)) == .stale, "Xeno old page")
+    }
+    sample.controllerModel = "Aero"
+    check(NosfetControl.lamp.blocked(sample, writes: short, now: s.received) == .identity, "Xeno wrong family")
+}

@@ -906,6 +906,35 @@ private struct NosfetAngleGuide: View {
     }
 }
 
+private struct NosfetUnavailableControls: View {
+    let t: Telemetry
+    let writes: VeteranWriteOptions
+
+    private func reason(_ block: NosfetControl.Block) -> String {
+        switch block {
+        case .identity: return "Identification en cours"
+        case .stale: return "En attente des réglages"
+        case .unavailable: return "Valeur non transmise"
+        case .channel(let required):
+            return writes.maximum == 0 ? "Écriture Bluetooth indisponible" : "\(required) octets requis · \(writes.maximum) disponibles"
+        }
+    }
+
+    var body: some View {
+        let now = Date()
+        VStack(alignment: .leading, spacing: 8) {
+            ForEach(NosfetControl.allCases, id: \.self) { control in
+                if let block = control.blocked(t, writes: writes, now: now) {
+                    VStack(alignment: .leading, spacing: 3) {
+                        Label(control.rawValue, systemImage: "lock.fill").font(.subheadline)
+                        Text(reason(block)).font(.caption).foregroundStyle(Theme.fg2)
+                    }
+                }
+            }
+        }
+    }
+}
+
 private struct VeteranReadings: View {
     @Environment(AppState.self) private var app
     let t: Telemetry
@@ -916,10 +945,16 @@ private struct VeteranReadings: View {
         }
         VStack(alignment: .leading, spacing: 8) {
             Divider()
+            if app.wheel.profile == .nosfet && t.speed == 0 {
+                NosfetUnavailableControls(t: t, writes: app.wheel.veteranWrites)
+            }
             Label("Mesures · lecture seule", systemImage: "lock.fill").font(.subheadline.bold())
             LabeledContent("Inclinaison", value: angle.map { nf($0, 2) + "°" } ?? "En attente")
             if app.wheel.profile == .nosfet, let device = app.wheel.deviceID,
                let reading = NosfetAngleReading(t, device: device, now: .now) {
+                if let code = t.firmwareCode {
+                    Text("Écriture de l’inclinaison non validée pour le firmware " + String(code) + ".").font(.caption).foregroundStyle(Theme.fg2)
+                }
                 NosfetAngleGuide(reading: reading).id(reading.storageKey)
             }
             if let mode = t.pedals { LabeledContent("Dureté", value: L("ped.\(mode.rawValue)")) }
@@ -1042,8 +1077,8 @@ private struct VeteranPanel: View {
                 }
                 if let mode = s.display { LabeledContent("Unité de l’écran", value: mode == 0 ? "km/h" : "mph") }
                 if let level = s.beeper, w.veteranWriteLimit < 28 { LabeledContent("Volume des bips", value: "\(level) %") }
-                if s.beeper != nil && w.veteranWriteLimit < 28 { Text("La commande des bips nécessite 28 octets.").font(.caption) }
-                if w.veteranWriteLimit < 23 { Text("La commande des unités nécessite 23 octets.").font(.caption) }
+                if w.profile != .nosfet && s.beeper != nil && w.veteranWriteLimit < 28 { Text("La commande des bips nécessite 28 octets.").font(.caption) }
+                if w.profile != .nosfet && w.veteranWriteLimit < 23 { Text("La commande des unités nécessite 23 octets.").font(.caption) }
             }.font(.footnote).padding(.top, 8)
         }.font(.subheadline)
     }

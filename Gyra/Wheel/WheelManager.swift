@@ -260,6 +260,10 @@ final class WheelManager: NSObject {
     }
     var veteranWriteLimit: Int { veteranWrites.maximum }
     var showsVeteranControls: Bool {
+        if profile == .nosfet {
+            guard brand == .nosfet, telemetry.nosfetSeries != nil,
+                  notifyChar?.uuid == BLEIDs.serialChar else { return false }
+        }
         guard let s = telemetry.veteranSettings, s.firmware == telemetry.firmwareCode,
               (0...15).contains(Date().timeIntervalSince(s.received)) else { return false }
         return veteranWriteLimit >= 13

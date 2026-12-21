@@ -67,6 +67,39 @@ struct VeteranWriteOptions {
     }
 }
 
+enum NosfetControl: String, CaseIterable {
+    case lamp = "Phare"
+    case brightness = "Rétroéclairage"
+    case unit = "Unité de l’écran"
+    case beeper = "Volume des bips"
+
+    var length: Int {
+        switch self {
+        case .lamp: return 13
+        case .brightness: return 20
+        case .unit: return 23
+        case .beeper: return 28
+        }
+    }
+
+    enum Block: Equatable { case identity, stale, unavailable, channel(Int) }
+
+    func blocked(_ t: Telemetry, writes: VeteranWriteOptions, now: Date) -> Block? {
+        guard t.nosfetSeries != nil else { return .identity }
+        guard let s = t.veteranSettings, s.firmware == t.firmwareCode,
+              (0...15).contains(now.timeIntervalSince(s.received)) else { return .stale }
+        let known: Bool
+        switch self {
+        case .lamp: known = s.light != nil
+        case .brightness: known = s.brightness != nil
+        case .unit: known = s.display != nil
+        case .beeper: known = s.beeper != nil
+        }
+        guard known else { return .unavailable }
+        return writes.route(bytes: length) == nil ? .channel(length) : nil
+    }
+}
+
 /// A pair must span two separate notifications while stationary.
 struct NosfetStoppedTilt: Equatable {
     let hundredths: Int
