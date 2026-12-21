@@ -529,6 +529,11 @@ final class WheelManager: NSObject {
         }
     }
 
+    var vescGeometry: (poles: Int, diameter: Double)? {
+        guard let decoder = proto as? VescProtocol else { return nil }
+        return (decoder.poles, decoder.wheelDiameter)
+    }
+
     var canReadNinebot: Bool {
         state == .connected && notifyReady && !pickerOpen && profile == nil &&
         notifyChar?.uuid == BLEIDs.serialChar && writeChar?.uuid == BLEIDs.serialChar &&

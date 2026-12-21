@@ -1376,6 +1376,20 @@ struct WheelSetup: View {
                             LabeledContent("Température", value: nf(w.telemetry.temperature, 1) + " °C")
                             Text(w.v2BlockReason ?? "Lecture en cours").font(.caption)
                         }.padding(16).pane()
+                    } else if w.profile == .ninebotLegacy || w.profile == .vesc {
+                        VStack(alignment: .leading, spacing: 8) {
+                            Label(w.profile == .vesc ? "VESC · lecture seule" : "Ninebot · lecture seule", systemImage: "gauge").font(.headline)
+                            LabeledContent("Tension", value: nf(w.telemetry.voltage, 2) + " V")
+                            LabeledContent("Courant batterie", value: nf(w.telemetry.current, 2) + " A")
+                            if let geometry = w.vescGeometry {
+                                LabeledContent("Courant moteur", value: nf(w.telemetry.phaseCurrent, 2) + " A")
+                                LabeledContent("PWM", value: nf(w.telemetry.pwm, 1) + " %")
+                                Text("Vitesse et distance estimées avec \(geometry.poles) pôles et un diamètre de \(nf(geometry.diameter * 1000)) mm.").font(.caption)
+                            } else if let percent = w.telemetry.reportedBatteryPercent {
+                                LabeledContent("Charge indiquée par la roue", value: "\(percent) %")
+                                Text("Le protocole Ninebot ancien ne fournit pas le PWM.").font(.caption)
+                            }
+                        }.padding(16).pane()
                     } else if w.profile != .gotway {
                         Text("Lecture seule • Bridage non appliqué par Gyra").font(.caption.bold()).foregroundStyle(Theme.warn)
                     }
@@ -1391,7 +1405,12 @@ struct WheelSetup: View {
                     NavigationLink { CellsView() } label: { Label("Détail des cellules", systemImage: "battery.75percent") }
                 }
             } else {
-                Text("Connecte cette roue et attends des données récentes.").padding().pane()
+                if w.deviceID == id, w.canReadNinebot {
+                    Button("Lire les mesures Ninebot (55 AA)") { w.readNinebot(for: id) }
+                        .buttonStyle(.gyraSecondary)
+                } else {
+                    Text("Connecte cette roue et attends des données récentes.").padding().pane()
+                }
             }
             NavigationLink { CaptureComparison() } label: { Label("Comparer deux captures Bluetooth", systemImage: "doc.on.doc") }.buttonStyle(.gyraSecondary)
             NavigationLink { ControlChecksView(device: id) } label: { Label(L("ridePlus.journal"), systemImage: "checklist") }.buttonStyle(.gyraSecondary)

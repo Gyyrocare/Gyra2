@@ -48,3 +48,9 @@ Les recharges, le guidage et les vibrations ont été laissés de côté à la d
 Les 96 profils du catalogue Gyra participent à la détection. Les noms de famille ambigus ouvrent une recherche de variantes dans la sélection de batterie. Aucun choix automatique entre deux tensions. Ajout des alias EXN et Plus, et de la lecture des unités et alarmes sur les pages modernes. La valeur 100 du relèvement est affichée comme désactivée.
 
 Référence locale Begode 1.0.52, HomeSettingActivity et HexUtil. Vérifications indépendantes Python sur 480 noms, 10 cas sans sélection et 65 536 combinaisons de bits. Analyse syntaxique réussie sur six fichiers Swift. Tests Swift ajoutés, non exécutés. Aucun essai physique. La liste locale ne garantit pas la couverture de tous les modèles commercialisés.
+
+## Ninebot ancien et VESC
+
+- Ninebot 55 AA utilise désormais le temps enregistré en relecture. Une tension invalide annule la mesure en attente. Lecture manuelle accessible depuis les réglages sur canal compatible.
+- VESC affiche la géométrie utilisée pour estimer vitesse et distance. Rejet des trames de tension non positive, du PWM hors plage et des distances absolues négatives. Aucun réglage constructeur écrit.
+- Neuf cas de référence numériques vérifiés séparément en Python. Syntaxe des cinq fichiers Swift vérifiée. Six assertions Swift ajoutées, non exécutées. Essais sur roues en attente.

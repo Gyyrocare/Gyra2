@@ -370,6 +370,8 @@ struct BLERecording: Codable {
                 bg.recordedPackTime = time
                 _ = bg.feed(Data(pending), into: &t, cells: cells)
                 bg.recordedPackTime = nil
+            } else if let nine = decoder as? NinebotLegacyProtocol {
+                _ = nine.feed(Data(pending), into: &t, cells: cells, at: time)
             } else if let ks = decoder as? KingsongProtocol {
                 _ = ks.feed(Data(pending), into: &t, cells: cells, at: time)
             } else {
@@ -439,7 +441,7 @@ final class NinebotLegacyProtocol: WheelProtocol {
         return Data([0x55, 0xAA] + request + [UInt8(sum & 255), UInt8(sum >> 8)])
     }
 
-    private func consume(_ frame: [UInt8], into t: inout Telemetry) -> Bool {
+    private func consume(_ frame: [UInt8], into t: inout Telemetry, at now: Date) -> Bool {
         guard frame[4] == 1, Self.reads.contains(where: {
             $0.0 == frame[5] && Int($0.1) == frame.count - 8
         }) else { return false }
@@ -447,11 +449,15 @@ final class NinebotLegacyProtocol: WheelProtocol {
         switch frame[5] {
         case 0xBC:
             let volts = Double(b.u16le(6)) / 100
-            guard volts > 0, volts < 150 else { stats.rejected += 1; return false }
+            guard volts > 0, volts < 150 else {
+                electricalAt = .distantPast
+                stats.rejected += 1
+                return false
+            }
             pending.voltage = volts
             pending.current = Double(b.s16le(8)) / 100
             pending.currentReceived = true
-            electricalAt = .now
+            electricalAt = now
         case 0xB7:
             pending.totalDistance = Double(b.u16le(6) + (b.u16le(8) << 16)) / 1000
             pending.tripDistance = Double(b.u16le(10)) / 100
@@ -461,11 +467,11 @@ final class NinebotLegacyProtocol: WheelProtocol {
         case 0xB4:
             guard b.u16le(6) <= 100 else { stats.rejected += 1; return false }
             confirmed = true
-            guard Date().timeIntervalSince(electricalAt) <= 3 else { return false }
+            guard (0...3).contains(now.timeIntervalSince(electricalAt)) else { return false }
             pending.reportedBatteryPercent = b.u16le(6)
             pending.speed = Double(b.u16le(8)) / 1000
             pending.sampleReceived = true
-            pending.timestamp = .now
+            pending.timestamp = now
             t = pending
             return true
         default: return false
@@ -475,6 +481,10 @@ final class NinebotLegacyProtocol: WheelProtocol {
     }
 
     func feed(_ data: Data, into t: inout Telemetry, cells: Int) -> Bool {
+        feed(data, into: &t, cells: cells, at: .now)
+    }
+
+    func feed(_ data: Data, into t: inout Telemetry, cells: Int, at now: Date) -> Bool {
         var updated = false
         buffer += data
         while buffer.count >= 4 {
@@ -485,7 +495,7 @@ final class NinebotLegacyProtocol: WheelProtocol {
             let n = Int(buffer[2]) + 6
             guard buffer.count >= n else { break }
             if Self.valid(Array(buffer.prefix(n))) {
-                if consume(Array(buffer.prefix(n)), into: &t) { updated = true }
+                if consume(Array(buffer.prefix(n)), into: &t, at: now) { updated = true }
                 stats.decoded += 1
                 buffer.removeFirst(n)
             } else {

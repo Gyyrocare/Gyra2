@@ -246,6 +246,11 @@ final class VescProtocol: WheelProtocol {
             if payload[0] == 4, payload.count >= 54 {
                 let f = Bytes(payload)
                 func s32(_ i: Int) -> Int { Int(Int32(bitPattern: UInt32(f.u32be(i)))) }
+                guard poles > 0, poles.isMultiple(of: 2), wheelDiameter.isFinite, wheelDiameter > 0,
+                      f.s16be(27) > 0, abs(f.s16be(21)) <= 1000, s32(49) >= 0 else {
+                    stats.rejected += 1
+                    continue
+                }
                 let circ = Double.pi * wheelDiameter
                 let rpm = Double(s32(23)) / (Double(poles) / 2)
                 t.temperature = Double(f.s16be(1)) / 10

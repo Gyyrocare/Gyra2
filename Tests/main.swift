@@ -355,6 +355,29 @@ check(nineSample.totalDistance == 1 && nineSample.tripDistance == 0.5, "legacy d
 check(p6.lightingPacket(.volume(80)) == nil, "no large volume jumps")
 check(nine.encode(.requestSettings).isEmpty, "no Ninebot settings writes")
 check(NinebotLegacyProtocol.initialRead == Data([0x55,0xAA,3,9,1,0xBC,6,0x30,0xFF]), "legacy manual read")
+do {
+    let source = NinebotLegacyProtocol()
+    let start = Date(timeIntervalSinceReferenceDate: 100)
+    var sample = Telemetry()
+    _ = source.feed(nineInfo, into: &sample, cells: 15, at: start)
+    check(source.feed(speedReply, into: &sample, cells: 15, at: start.addingTimeInterval(3)), "Ninebot accepts three seconds")
+    check(!source.feed(speedReply, into: &sample, cells: 15, at: start.addingTimeInterval(3.01)), "Ninebot stale electrical sample")
+    let next = start.addingTimeInterval(4)
+    _ = source.feed(nineInfo, into: &sample, cells: 15, at: next)
+    _ = source.feed(ninebotReply(0xBC, [0,0,0,0,0,0]), into: &sample, cells: 15, at: next)
+    check(!source.feed(speedReply, into: &sample, cells: 15, at: next), "Ninebot invalid voltage cancels pending sample")
+    let controller = VescProtocol()
+    var values = [UInt8](repeating: 0, count: 54)
+    values[0] = 4
+    values[27] = 2; values[28] = 88
+    values[21] = 1; values[22] = 244
+    var ride = Telemetry()
+    check(controller.feed(VescProtocol.packet(values), into: &ride, cells: 16) && ride.voltage == 60 && ride.pwm == 50, "VESC electrical sample")
+    values[21] = 4
+    check(!controller.feed(VescProtocol.packet(values), into: &ride, cells: 16) && ride.pwm == 50, "VESC excessive duty rejected")
+    values[21] = 1; values[27] = 0; values[28] = 0
+    check(!controller.feed(VescProtocol.packet(values), into: &ride, cells: 16), "VESC zero voltage rejected")
+}
 let badNine = NinebotLegacyProtocol()
 var badResponse = speedReply
 badResponse[7] ^= 0x80
