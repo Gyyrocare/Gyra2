@@ -107,3 +107,12 @@ do {
     precondition(feedGPS(18, true, true) == .restored)
     print("PASS GPS notices and stop without a false restoration")
 }
+
+do {
+    let start = Date(timeIntervalSinceReferenceDate: 100)
+    let row = ChargeEntry(wheel: UUID(), start: start, end: start.addingTimeInterval(120),
+                          initial: 10, final: 11, energy: 20, price: 0.3)
+    precondition(row.fraction(in: DateInterval(start: start, duration: 30)) == 0.25)
+    precondition(row.fraction(in: DateInterval(start: start.addingTimeInterval(30), duration: 100)) == 0.75)
+    precondition(row.fraction(in: DateInterval(start: row.end, duration: 60)) == 0)
+}

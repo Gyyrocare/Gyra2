@@ -7,22 +7,25 @@ struct ChargeLog: View {
     @State private var date = Date()
     @State private var file: URL?
     @State private var failed = false
-    private func summary(_ rows: [ChargeEntry]) -> String {
-        let wh = rows.reduce(0.0) { $0 + $1.energy }
-        let cost = rows.reduce(0.0) { $0 + $1.cost }
+    private func summary(_ rows: [ChargeEntry], in period: DateInterval? = nil) -> String {
+        let wh = rows.reduce(0.0) { total, row in total + row.energy * (period.map { row.fraction(in: $0) } ?? 1) }
+        let cost = rows.reduce(0.0) { total, row in total + row.cost * (period.map { row.fraction(in: $0) } ?? 1) }
         return "\(nf(wh / 1000, 2)) kWh · \(nf(cost, 2)) €"
     }
     var body: some View {
         @Bindable var app = app
-        let rows = app.monitor.history.filter { $0.wheel == id }
+        let rows = app.monitor.history.filter { $0.wheel == id && $0.id != app.monitor.active?.id }
+        let monthPeriod = Calendar.current.dateInterval(of: .month, for: date)
+        let yearPeriod = Calendar.current.dateInterval(of: .year, for: date)
         let month = rows.filter { Calendar.current.isDate($0.start, equalTo: date, toGranularity: .month) }
         let year = rows.filter { Calendar.current.isDate($0.start, equalTo: date, toGranularity: .year) }
         List {
             Section(L("ridePlus.observed")) {
                 DatePicker(L("ridePlus.period"), selection: $date, displayedComponents: .date)
-                LabeledContent(L("ridePlus.month"), value: summary(month))
-                LabeledContent(L("ridePlus.year"), value: summary(year))
+                LabeledContent(L("ridePlus.month"), value: summary(rows, in: monthPeriod))
+                LabeledContent(L("ridePlus.year"), value: summary(rows, in: yearPeriod))
                 Stepper("Tarif futur · \(nf(app.settings.electricityPrice, 2)) €/kWh", value: $app.settings.electricityPrice, in: 0...5, step: 0.01)
+                Text("Charges terminées. Les charges à cheval sur deux périodes sont réparties au prorata du temps. L’historique et le CSV utilisent la date de début.").font(.caption)
                 Text("Estimation côté batterie, hors pertes du chargeur. Seules les mesures reçues pendant la connexion sont intégrées. Les sessions de moins de 30 secondes sont exclues.").font(.caption)
             }
             if let active = app.monitor.active, active.wheel == id {

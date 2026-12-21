@@ -148,8 +148,10 @@ final class AppState: GyraIntentHandling {
     private(set) var helmetConnected = false
     let monitor = RideMonitor()
     var overlay: Overlay?
-    func pulse() {
-        let style = UserDefaults.standard.string(forKey: "gyra.haptic") ?? "warning"
+    func pulse(_ category: String = "") {
+        let defaults = UserDefaults.standard
+        let custom = defaults.string(forKey: "gyra.haptic." + category)
+        let style = (custom == nil || custom == "default") ? (defaults.string(forKey: "gyra.haptic") ?? "warning") : custom
         guard style != "off" else { return }
         if style == "light" { UIImpactFeedbackGenerator(style: .light).impactOccurred() }
         else { UINotificationFeedbackGenerator().notificationOccurred(style == "strong" ? .error : .warning) }
@@ -588,7 +590,7 @@ final class AppState: GyraIntentHandling {
     }
 
     private func announceThreshold(_ title: String, _ detail: String) {
-        pulse()
+        pulse("threshold")
         toast(.warn, "exclamationmark.triangle", title, detail)
         Notifier.post(title, detail, critical: true)
         if settings.voiceOn { voice.say(title, speed: telemetry.speed, urgent: true) }
@@ -716,7 +718,7 @@ final class AppState: GyraIntentHandling {
         if speedWarning.crossed(speed: displaySpeed, threshold: effectiveSpeedWarning) {
             let title = "Alerte vitesse · \(nf(displaySpeed)) km/h"
             let detail = "Seuil Gyra de \(nf(effectiveSpeedWarning)) km/h atteint."
-            pulse()
+            pulse("speed")
             if settings.voiceOn { voice.say(title, speed: displaySpeed, urgent: true) }
             toast(.warn, "speedometer", title, detail)
             Notifier.post(title, detail, critical: false)
@@ -753,7 +755,7 @@ final class AppState: GyraIntentHandling {
             beepTimer = Date().addingTimeInterval(margin < 15 ? 0.22 : margin < 22 ? 0.45 : 0.9)
         }
         if pwmAvailable, margin <= 100 - pwmLimit, !warnedPWM {
-            pulse()
+            pulse("pwm")
             warnedPWM = true
             toast(.crit, "exclamationmark.triangle.fill", L("pwm.warnT", ["m": nf(margin)]), L("pwm.warnB"))
             if settings.voicePWM { voice.say(L("pwm.say", ["m": nf(margin)]), speed: t.speed, urgent: true) }
@@ -1759,7 +1761,7 @@ final class AppState: GyraIntentHandling {
                     let arrival = min(100, pct - left * rate / max(1, self.battery.capacityWh) * 100)
                     self.rangeArrival = arrival
                     // Annonce au départ, puis à chaque palier de 10 %.
-                    let bucket = Int((arrival / 10).rounded(.down))
+                    let bucket = arrival <= 0 ? -2 : (arrival < p.warningPercent ? -1 : Int((arrival / 10).rounded(.down)))
                     if bucket != self.rangeSaid {
                         self.rangeSaid = bucket
                         let msg = arrival > 0 ? L("rg.say", ["p": nf(max(0, arrival))]) : L("rg.sayShort")

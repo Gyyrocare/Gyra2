@@ -109,6 +109,9 @@ struct DashboardEditor: View {
                         Text(L("ridePlus.strong")).tag("strong")
                     }
                     Button(L("ridePlus.test")) { app.pulse() }
+                    AlertPulsePicker(title: "Vitesse", category: "speed")
+                    AlertPulsePicker(title: "Marge PWM", category: "pwm")
+                    AlertPulsePicker(title: "Autres seuils et antivol", category: "threshold")
                 }
                 Section("Disposition du compteur") {
                     if app.hasWheel && !app.settings.demoMode {
@@ -150,5 +153,26 @@ struct TripPreferences: View {
                 Text(value == 0 ? L("ridePlus.all") : "\(Int(value)) m").tag(value)
             }
         }
+    }
+}
+
+private struct AlertPulsePicker: View {
+    @Environment(AppState.self) private var app
+    let title: String
+    let category: String
+    @AppStorage private var style: String
+    init(title: String, category: String) {
+        self.title = title
+        self.category = category
+        _style = AppStorage(wrappedValue: "default", "gyra.haptic." + category)
+    }
+    var body: some View {
+        Picker(title, selection: $style) {
+            Text("Signal général").tag("default")
+            Text(L("ridePlus.none")).tag("off")
+            Text(L("ridePlus.weak")).tag("light")
+            Text(L("ridePlus.warning")).tag("warning")
+            Text(L("ridePlus.strong")).tag("strong")
+        }.onChange(of: style) { _, _ in app.pulse(category) }
     }
 }

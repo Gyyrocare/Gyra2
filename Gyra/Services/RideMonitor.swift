@@ -12,6 +12,13 @@ struct ChargeEntry: Codable, Identifiable {
     var peak = 0.0
     let price: Double
     var cost: Double { energy / 1000 * price }
+
+    func fraction(in period: DateInterval) -> Double {
+        let duration = end.timeIntervalSince(start)
+        guard duration > 0 else { return 0 }
+        let seconds = min(end, period.end).timeIntervalSince(max(start, period.start))
+        return max(0, seconds) / duration
+    }
 }
 
 @Observable final class RideMonitor {

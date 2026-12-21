@@ -1,9 +1,10 @@
 import Foundation
+import CryptoKit
 import Observation
 import SwiftUI
 import UIKit
 
-/// Mises à jour : chaque compilation est publiée dans le dépôt public CareSncb/gyra-releases avec un fichier
+/// Mises à jour : les versions de test sont publiées sur Gyyrocare/Gyra2 avec un fichier
 /// version.json. Gyra le lit, compare au numéro de build installé, et télécharge l’IPA directement sur l’iPhone.
 /// iOS interdit à une appli de s’installer elle-même : l’IPA téléchargée s’ouvre ensuite dans SideStore,
 /// AltStore ou Fichiers (pour Sideloadly).
@@ -16,6 +17,15 @@ final class UpdateService: NSObject {
         var url: URL
         var notes: String
         var date: String?
+        var sha256: String
+        var valid: Bool {
+            build > 0 && url.absoluteString == "https://github.com/Gyyrocare/Gyra2/releases/download/gyra-\(build)/Gyra.ipa" &&
+            sha256.count == 64 && sha256.allSatisfy { $0.isHexDigit }
+        }
+        func verifies(_ file: URL) -> Bool {
+            guard valid, let data = try? Data(contentsOf: file, options: .mappedIfSafe) else { return false }
+            return SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined() == sha256.lowercased()
+        }
     }
 
     enum Phase: Equatable { case idle, checking, upToDate, available, downloading(Double), downloaded(URL), failed(String) }
@@ -24,7 +34,7 @@ final class UpdateService: NSObject {
     private(set) var latest: Release?
     private(set) var lastCheck: Date?
 
-    static let feed = URL(string: "https://raw.githubusercontent.com/CareSncb/gyra-releases/main/version.json")!
+    static let feed = URL(string: "https://github.com/Gyyrocare/Gyra2/releases/latest/download/version.json")!
 
     var installedBuild: Int { Int(Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "0") ?? 0 }
     var installedVersion: String { Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "—" }
@@ -36,7 +46,8 @@ final class UpdateService: NSObject {
     /// Vérifie s’il existe une version plus récente. Renvoie vrai si une mise à jour est disponible.
     @discardableResult
     func check() async -> Bool {
-        if case .downloading = phase { return true }
+        if case .downloading = phase { return false }
+        if case .checking = phase { return false }
         phase = .checking
         var req = URLRequest(url: Self.feed, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 15)
         req.setValue("no-cache", forHTTPHeaderField: "Cache-Control")
@@ -44,6 +55,7 @@ final class UpdateService: NSObject {
             let (data, resp) = try await URLSession.shared.data(for: req)
             guard (resp as? HTTPURLResponse)?.statusCode == 200 else { phase = .failed(L("up.noFeed")); return false }
             let r = try JSONDecoder().decode(Release.self, from: data)
+            guard r.valid else { phase = .failed(L("up.noFeed")); return false }
             latest = r
             lastCheck = .now
             if r.build > installedBuild {
@@ -80,18 +92,22 @@ final class UpdateService: NSObject {
 
     private func downloadedFile(for r: Release) -> URL? {
         let f = fileURL(for: r)
-        return FileManager.default.fileExists(atPath: f.path) ? f : nil
+        return r.verifies(f) ? f : nil
     }
 
     fileprivate func finished(at temp: URL) {
         guard let r = latest else { return }
         let dest = fileURL(for: r)
-        // On ne garde que la dernière IPA.
-        if let old = try? FileManager.default.contentsOfDirectory(at: Self.folder, includingPropertiesForKeys: nil) {
-            for f in old where f.pathExtension == "ipa" { try? FileManager.default.removeItem(at: f) }
+        guard r.verifies(temp) else {
+            phase = .failed("Fichier incomplet ou modifié. Télécharge à nouveau la version.")
+            return
         }
         do {
-            try FileManager.default.moveItem(at: temp, to: dest)
+            if FileManager.default.fileExists(atPath: dest.path) {
+                _ = try FileManager.default.replaceItemAt(dest, withItemAt: temp)
+            } else {
+                try FileManager.default.moveItem(at: temp, to: dest)
+            }
             phase = .downloaded(dest)
         } catch {
             phase = .failed(L("up.saveFail"))
@@ -116,6 +132,8 @@ extension UpdateService: URLSessionDownloadDelegate {
         try? FileManager.default.moveItem(at: location, to: keep)
         let status = (downloadTask.response as? HTTPURLResponse)?.statusCode ?? 0
         MainActor.assumeIsolated {
+            defer { try? FileManager.default.removeItem(at: keep) }
+            guard task === downloadTask else { return }
             if status == 200 { finished(at: keep) } else { phase = .failed(L("up.dlFail")) }
         }
     }
@@ -124,12 +142,13 @@ extension UpdateService: URLSessionDownloadDelegate {
                                 totalBytesWritten: Int64, totalBytesExpectedToWrite: Int64) {
         guard totalBytesExpectedToWrite > 0 else { return }
         let p = Double(totalBytesWritten) / Double(totalBytesExpectedToWrite)
-        MainActor.assumeIsolated { phase = .downloading(p) }
+        MainActor.assumeIsolated { if task === downloadTask { phase = .downloading(p) } }
     }
 
     nonisolated func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
+        session.finishTasksAndInvalidate()
         guard let error, (error as NSError).code != NSURLErrorCancelled else { return }
-        MainActor.assumeIsolated { phase = .failed(L("up.dlFail")) }
+        MainActor.assumeIsolated { if self.task === task { phase = .failed(L("up.dlFail")) } }
     }
 }
 
