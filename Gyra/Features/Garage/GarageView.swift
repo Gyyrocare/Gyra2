@@ -881,13 +881,27 @@ private struct WheelFirmwarePage: View {
         return sameWheel && !app.wheel.stale && t.sampleReceived && t.speed == 0 &&
             (0...1).contains(Date().timeIntervalSince(t.timestamp))
     }
-    private var version: String? {
+    private struct Reference: Codable {
+        let model: String
+        let version: String
+        let numeric: Bool
+        let date: Date
+    }
+
+    private var saved: Reference? {
+        try? JSONDecoder().decode(Reference.self, from: Data(previous.utf8))
+    }
+
+    private var current: Reference? {
         guard sameWheel, !app.wheel.stale else { return nil }
         let t = app.telemetry
+        let model = t.controllerModel?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         if let v = t.firmwareVersion?.trimmingCharacters(in: .whitespacesAndNewlines),
-           !["", "0", "0.0.0", "Non reçu", "—"].contains(v) { return v }
-        if let code = t.firmwareCode, code > 0 { return String(code) }
-        return nil
+           !["", "0", "0.0.0", "Non reçu", "—"].contains(v) {
+            return Reference(model: model, version: v, numeric: false, date: .now)
+        }
+        guard let code = t.firmwareCode, code > 0 else { return nil }
+        return Reference(model: model, version: String(code), numeric: true, date: .now)
     }
 
     var body: some View {
@@ -896,16 +910,29 @@ private struct WheelFirmwarePage: View {
                 if sameWheel, let model = app.telemetry.controllerModel {
                     LabeledContent("Modèle reçu", value: model)
                 }
-                LabeledContent("Firmware reçu", value: version ?? "Indisponible")
-                if !previous.isEmpty {
-                    LabeledContent("Avant intervention", value: previous)
-                    if let version {
-                        Text(version == previous ? "Version identique" : "Version différente de la référence")
+                LabeledContent("Firmware reçu", value: current?.version ?? "Indisponible")
+                if let saved {
+                    LabeledContent("Avant intervention", value: saved.version)
+                    LabeledContent("Modèle mémorisé", value: saved.model)
+                    LabeledContent("Date", value: saved.date.formatted(date: .abbreviated, time: .shortened))
+                    if let current {
+                        if current.model != saved.model || current.numeric != saved.numeric {
+                            Text("Comparaison suspendue. Le modèle ou le format de version diffère.")
+                        } else {
+                            Text(current.version == saved.version ? "Version identique" : "Version différente de la référence")
+                        }
                     }
+                } else if !previous.isEmpty {
+                    LabeledContent("Ancienne référence", value: previous)
+                    Text("Modèle absent de cette référence. Mémorise la version actuelle pour les prochaines comparaisons.")
                 }
+                if current?.model.isEmpty == true { Text("En attente du modèle du contrôleur.") }
                 Button("Mémoriser la version actuelle") {
-                    if stationary, let version { previous = version }
-                }.disabled(!stationary || version == nil)
+                    if stationary, let current, !current.model.isEmpty,
+                       let data = try? JSONEncoder().encode(current) {
+                        previous = String(decoding: data, as: UTF8.self)
+                    }
+                }.disabled(!stationary || current?.model.isEmpty != false)
             }
             Section("Mise à jour constructeur") {
                 Text("Gyra ne vérifie pas la disponibilité des mises à jour. L’application du fabricant vérifie la compatibilité et réalise l’installation sur les modèles pris en charge.")

@@ -1151,24 +1151,31 @@ do {
         t.controllerModel = name; t.firmwareCode = code
         t.tiltReceived = instant; t.pedalTiltDegrees = -1.25
         t.voltage = 120; t.sampleReceived = true; t.timestamp = instant
-        let prior = NosfetStoppedTilt(hundredths: -125, at: instant.addingTimeInterval(-1), prior: nil)
-        t.nosfetStoppedTilt = prior
-        check(NosfetAngleReading(t, device: id, now: instant)?.canRecord == false, "single reading is not a reference")
-        t.nosfetStoppedTilt = NosfetStoppedTilt(hundredths: -125, at: instant, prior: prior)
-        let first = NosfetAngleReading(t, device: id, now: instant)!
+        let prior = VeteranStoppedTilt(hundredths: -125, at: instant.addingTimeInterval(-1), prior: nil)
+        t.veteranStoppedTilt = prior
+        check(VeteranAngleReading(t, device: id, now: instant)?.canRecord == false, "single reading is not a reference")
+        t.veteranStoppedTilt = VeteranStoppedTilt(hundredths: -125, at: instant, prior: prior)
+        let first = VeteranAngleReading(t, device: id, now: instant)!
         check(first.model == name && first.angle == -1.25 && first.canRecord, "NOSFET angle reference")
-        check(NosfetAngleReading(t, device: UUID(), now: instant)?.storageKey != first.storageKey, "distinct devices")
+        check(VeteranAngleReading(t, device: UUID(), now: instant)?.storageKey != first.storageKey, "distinct devices")
         t.firmwareCode = code + 1
-        check(NosfetAngleReading(t, device: id, now: instant)?.storageKey != first.storageKey, "distinct firmware")
+        check(VeteranAngleReading(t, device: id, now: instant)?.storageKey != first.storageKey, "distinct firmware")
         t.speed = 8
-        check(NosfetAngleReading(t, device: id, now: instant)?.canRecord == false, "no moving reference")
-        check(NosfetAngleReading(t, device: id, now: instant.addingTimeInterval(16))?.angle == nil, "expire stale angle")
+        check(VeteranAngleReading(t, device: id, now: instant)?.canRecord == false, "no moving reference")
+        check(VeteranAngleReading(t, device: id, now: instant.addingTimeInterval(16))?.angle == nil, "expire stale angle")
         let lamp = WheelManualAction.veteran(code,.lamp(true))
         check(lamp.permitted(t, since: nil, at: instant), "rolling headlights on all NOSFET families")
         t.controllerModel = "unknown"
-        check(NosfetAngleReading(t, device: id, now: instant) == nil, "reject identity mismatch")
+        check(VeteranAngleReading(t, device: id, now: instant) == nil, "reject identity mismatch")
     }
-    print("PASS NOSFET 501-504 references")
+    for code in [3001,4001,5001,6007,7002,8001,9001,10001] {
+        var t = Telemetry()
+        t.firmwareCode = code
+        t.controllerModel = VeteranProtocol.identity(code)?.model
+        let reading = VeteranAngleReading(t, device: id, now: instant)
+        check(reading?.isNosfet == false && reading?.storageKey.hasPrefix("gyra.leaperkim.") == true, "LeaperKim reference")
+    }
+    print("PASS NOSFET and LeaperKim references")
 }
 
 do {
@@ -1501,17 +1508,17 @@ do {
         _ = decoder.feed(Data(bytes), into: &sample, cells: 30)
     }
     measure(0); measure(0)
-    check(sample.nosfetStoppedTilt?.previous == nil, "duplicate tilt timestamp")
+    check(sample.veteranStoppedTilt?.previous == nil, "duplicate tilt timestamp")
     measure(1)
-    check(sample.nosfetStoppedTilt?.previous == instant, "stable tilt pair")
+    check(sample.veteranStoppedTilt?.previous == instant, "stable tilt pair")
     measure(2, moving: true); measure(3)
-    check(sample.nosfetStoppedTilt?.previous == nil, "motion resets reference")
+    check(sample.veteranStoppedTilt?.previous == nil, "motion resets reference")
     measure(4, tilt: -50)
-    check(sample.nosfetStoppedTilt?.previous == nil, "changed angle needs fresh pair")
+    check(sample.veteranStoppedTilt?.previous == nil, "changed angle needs fresh pair")
     measure(21, tilt: -50)
-    check(sample.nosfetStoppedTilt?.previous == nil, "stale tilt pair")
+    check(sample.veteranStoppedTilt?.previous == nil, "stale tilt pair")
     measure(22, tilt: 801)
-    check(sample.nosfetStoppedTilt == nil && sample.pedalTiltDegrees == nil, "out of range tilt clears pair")
+    check(sample.veteranStoppedTilt == nil && sample.pedalTiltDegrees == nil, "out of range tilt clears pair")
 }
 
 do {

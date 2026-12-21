@@ -103,12 +103,12 @@ enum VeteranControl: String, CaseIterable {
 }
 
 /// A pair must span two separate notifications while stationary.
-struct NosfetStoppedTilt: Equatable {
+struct VeteranStoppedTilt: Equatable {
     let hundredths: Int
     let time: Date
     let previous: Date?
 
-    init?(hundredths: Int, at now: Date, prior: NosfetStoppedTilt?) {
+    init?(hundredths: Int, at now: Date, prior: VeteranStoppedTilt?) {
         guard (-800...800).contains(hundredths) else { return nil }
         self.hundredths = hundredths
         time = now
@@ -120,7 +120,8 @@ struct NosfetStoppedTilt: Equatable {
 }
 
 /// Keep angle references local to one peripheral and one firmware revision.
-struct NosfetAngleReading {
+struct VeteranAngleReading {
+    let isNosfet: Bool
     let model: String
     let storageKey: String
     let angle: Double?
@@ -129,16 +130,17 @@ struct NosfetAngleReading {
     let earlierReading: Date?
 
     init?(_ t: Telemetry, device: UUID, now: Date) {
-        guard let code = t.firmwareCode, (501...504).contains(code / 1000),
+        guard let code = t.firmwareCode, (501...504).contains(code / 1000) || (3...10).contains(code / 1000),
               let name = VeteranProtocol.identity(code)?.model, t.controllerModel == name else { return nil }
         model = name
-        storageKey = "gyra.nosfet.angle." + device.uuidString + "." + String(code)
+        isNosfet = code / 1000 >= 501
+        storageKey = (isNosfet ? "gyra.nosfet.angle." : "gyra.leaperkim.angle.") + device.uuidString + "." + String(code)
         stamp = t.tiltReceived
         if let date = t.tiltReceived, (0...15).contains(now.timeIntervalSince(date)),
            let value = t.pedalTiltDegrees, (-8...8).contains(value) {
             angle = value
         } else { angle = nil }
-        if let pair = t.nosfetStoppedTilt, let stamp, let angle, pair.time == stamp,
+        if let pair = t.veteranStoppedTilt, let stamp, let angle, pair.time == stamp,
            Double(pair.hundredths) / 100 == angle {
             earlierReading = pair.previous
         } else { earlierReading = nil }
@@ -344,7 +346,7 @@ final class VeteranProtocol: WheelProtocol {
             t.totalDistance = Double(f.u32wordSwappedBE(12)) / 1000
             let raw = Int(f[30]) << 16 | f.u16be(28)
             if t.firmwareCode != raw || total < 51 || t.voltage <= 0 || t.speed != 0 || t.errorCode != nil {
-                t.nosfetStoppedTilt = nil
+                t.veteranStoppedTilt = nil
             }
             if let previous = t.firmwareCode, previous != raw {
                 cycles.removeAll()
@@ -376,8 +378,9 @@ final class VeteranProtocol: WheelProtocol {
                     t.pedalTiltDegrees = (-800...800).contains(hundredths) ? Double(hundredths) / 100 : nil
                     let measured = notificationTime
                     t.tiltReceived = measured
-                    if brand == .nosfet, (501...504).contains(raw / 1000), t.speed == 0, t.errorCode == nil {
-                        t.nosfetStoppedTilt = NosfetStoppedTilt(hundredths: hundredths, at: measured, prior: t.nosfetStoppedTilt)
+                    if (brand == .nosfet && (501...504).contains(raw / 1000)) ||
+                        (brand == .leaperkim && (3...10).contains(raw / 1000)), t.speed == 0, t.errorCode == nil {
+                        t.veteranStoppedTilt = VeteranStoppedTilt(hundredths: hundredths, at: measured, prior: t.veteranStoppedTilt)
                     }
                 }
             }

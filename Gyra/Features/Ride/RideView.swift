@@ -887,11 +887,11 @@ private struct P6ExteriorPanel: View {
     }
 }
 
-private struct NosfetAngleGuide: View {
-    let reading: NosfetAngleReading
+private struct VeteranAngleGuide: View {
+    let reading: VeteranAngleReading
     @AppStorage private var saved: String
 
-    init(reading: NosfetAngleReading) {
+    init(reading: VeteranAngleReading) {
         self.reading = reading
         _saved = AppStorage(wrappedValue: "", reading.storageKey)
     }
@@ -899,16 +899,23 @@ private struct NosfetAngleGuide: View {
     var body: some View {
         DisclosureGroup("Inclinaison · " + reading.model) {
             VStack(alignment: .leading, spacing: 10) {
-                Text("À l’arrêt, mémorise la valeur avant de modifier l’inclinaison. Dans NOSFET, cherche « Angle Adjustment ». Reconnecte ensuite la même roue à Gyra pour comparer.")
-                Text("« Side Tilt Angle Protection » règle la coupure latérale. « Gyroscope Calibration » lance un calibrage distinct.").foregroundStyle(Theme.fg2)
-                if reading.canRecord, let url = URL(string: "https://apps.apple.com/app/id6754307336") {
-                    Link("NOSFET sur l’App Store", destination: url)
-                }
-                if reading.model == "Xeno" {
-                    Text("Sur l’écran de la Xeno, maintiens ◀ jusqu’au bip. Sélectionne ANG avec ▲ et ▼, puis maintiens ◀ jusqu’au bip. Ajuste avec ▲ et ▼ et valide par un appui court sur ◀ dans le menu.")
-                    Text("CAL sert au calibrage du gyroscope.").foregroundStyle(Theme.warn)
-                    if let url = URL(string: "https://device.report/m/e45ff714a1d194428d22dc32435b4135b95da9d4cc6bbb2ce96016b67403c556_optim.pdf#page=11") {
-                        Link("Manuel Xeno · pages 11 et 12", destination: url)
+                if reading.isNosfet {
+                    Text("À l’arrêt, mémorise la valeur avant de modifier l’inclinaison. Dans NOSFET, cherche « Angle Adjustment ». Reconnecte ensuite la même roue à Gyra pour comparer.")
+                    Text("« Side Tilt Angle Protection » règle la coupure latérale. « Gyroscope Calibration » lance un calibrage distinct.").foregroundStyle(Theme.fg2)
+                    if reading.canRecord, let url = URL(string: "https://apps.apple.com/app/id6754307336") {
+                        Link("NOSFET sur l’App Store", destination: url)
+                    }
+                    if reading.model == "Xeno" {
+                        Text("Sur l’écran de la Xeno, maintiens ◀ jusqu’au bip. Sélectionne ANG avec ▲ et ▼, puis maintiens ◀ jusqu’au bip. Ajuste avec ▲ et ▼ et valide par un appui court sur ◀ dans le menu.")
+                        Text("CAL sert au calibrage du gyroscope.").foregroundStyle(Theme.warn)
+                        if let url = URL(string: "https://device.report/m/e45ff714a1d194428d22dc32435b4135b95da9d4cc6bbb2ce96016b67403c556_optim.pdf#page=11") {
+                            Link("Manuel Xeno · pages 11 et 12", destination: url)
+                        }
+                    }
+                } else {
+                    Text("À l’arrêt, mémorise l’angle. Après ton réglage dans LeaperKim, reconnecte la même roue pour comparer les deux mesures.")
+                    if reading.canRecord, let url = URL(string: "https://apps.apple.com/app/id6466134098") {
+                        Link("LeaperKim sur l’App Store", destination: url)
                     }
                 }
                 let parts = saved.split(separator: "|")
@@ -979,12 +986,13 @@ private struct VeteranReadings: View {
             }
             Label("Mesures · lecture seule", systemImage: "lock.fill").font(.subheadline.bold())
             LabeledContent("Inclinaison", value: angle.map { nf($0, 2) + "°" } ?? "En attente")
-            if app.wheel.profile == .nosfet, let device = app.wheel.deviceID,
-               let reading = NosfetAngleReading(t, device: device, now: .now) {
+            if let device = app.wheel.deviceID,
+               let reading = VeteranAngleReading(t, device: device, now: .now),
+               app.wheel.profile == (reading.isNosfet ? .nosfet : .veteran) {
                 if let code = t.firmwareCode {
                     Text("Écriture de l’inclinaison non validée pour le firmware " + String(code) + ".").font(.caption).foregroundStyle(Theme.fg2)
                 }
-                NosfetAngleGuide(reading: reading).id(reading.storageKey)
+                VeteranAngleGuide(reading: reading).id(reading.storageKey)
             }
             if let mode = t.pedals { LabeledContent("Dureté", value: L("ped.\(mode.rawValue)")) }
             if let s = t.veteranSettings, (0...15).contains(Date().timeIntervalSince(s.received)) {
