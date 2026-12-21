@@ -45,6 +45,8 @@ struct ControllerReadings {
         }
         if let bg = t.begodeSettings, fresh(bg.received, 15) {
             rows.append(("Type Begode", String(bg.deviceType)))
+            rows.append(("Unité de l’écran", bg.displayMiles ? "mph" : "km/h"))
+            if let alarms = bg.alarmDescription { rows.append(("Alarmes de la roue", alarms)) }
             if let value = bg.tiltLevel { rows.append(("Seuil d’inclinaison", ["Bas", "Moyen", "Haut"][value])) }
             if let value = bg.ambientMode { rows.append(("Mode LED", String(value))) }
             if let value = bg.tiltbackSpeed { rows.append(("Relèvement des pédales", value == 100 ? "Désactivé" : "\(value) km/h")) }

@@ -1075,6 +1075,21 @@ do {
 
 do {
     check(BatteryProfile.catalog.count == 152, "complete battery reference table")
+    let begodeProfiles = BatteryProfile.catalog.filter { $0.brand == .gotway }
+    check(begodeProfiles.count == 96, "Begode reference count")
+    for item in begodeProfiles {
+        for prefix in ["", "BEGODE-", "Gotway ", "GW_", "Extreme Bull "] {
+            let name = prefix + item.model + "-A1B2"
+            check(WheelCatalog.guess(name: name).brand == .gotway, "Begode BLE \(name)")
+            check(BatteryProfile.find(.gotway, name)?.model == item.model, "Begode voltage identity \(name)")
+        }
+    }
+    for family in ["Monster", "X-Way", "Mten 3", "Tesla", "Blitz Pro", "MCM5", "Hero", "RS", "EX20S"] {
+        check(WheelCatalog.guess(name: family).brand == .gotway && BatteryProfile.find(.gotway, family) == nil, "family without variant \(family)")
+    }
+    check(BatteryProfile.find(.gotway, "EXN C30")?.model == "EX.N C30", "EXN alias")
+    check(BatteryProfile.find(.gotway, "Nikola+")?.model == "Nikola Plus", "Nikola alias")
+    check(BatteryProfile.find(.gotway, "X-Way 100V") == nil, "unknown voltage")
     check(BatteryProfile.find(.gotway, "X-Way") == nil && BatteryProfile.find(.gotway, "Monster") == nil, "ambiguous voltage series")
     check(BatteryProfile.find(.gotway, "Begode X-Way 168V")?.series == 40, "X-Way 168")
     check(BatteryProfile.find(.gotway, "GW X-Way 134 V")?.series == 32, "X-Way 134")
@@ -1300,6 +1315,16 @@ do {
     var page = gw
     page[18] = 4; page[19] = 24; page[17] = 9
     page[11] = 32; page[13] = 7; page[15] = 1
+    for alarm in 0...3 {
+        for unit: UInt8 in [0,1] {
+            var status = page
+            status[6] = UInt8(alarm << 2)
+            status[7] = unit
+            let settings = BegodeSettings(Bytes(status))
+            check(settings?.displayMiles == (unit == 1), "Begode display unit")
+            check(settings?.alarmProfile == (alarm == 3 ? nil : alarm), "Begode alarm bits")
+        }
+    }
     for (bits, expected) in [(0, PedalMode.soft), (1, .medium), (2, .hard)] {
         page[6] = UInt8(bits << 5) | 1
         _ = bg.feed(Data(page), into: &sample, cells: 24)

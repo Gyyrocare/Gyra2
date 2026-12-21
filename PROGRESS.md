@@ -42,3 +42,9 @@ Les recharges, le guidage et les vibrations ont été laissés de côté à la d
 - Détection commune pour le scan et le choix de la disposition des trames. Le séparateur de V12-S ne doit pas faire sélectionner la V12 classique. La V13 Pro conserve la télémétrie de la famille V13 sans hériter des commandes V13.
 - Modèles comparés aux noms des ressources de l’archive InMotion Pro. La logique Flutter compilée ne permet pas de confirmer tous les formats de commande dans le Java fourni. Voir docs/INMOTION.md.
 - Vérification indépendante en Python des motifs de noms extraits du Swift sur 528 variantes de 33 noms et 7 collisions. Syntaxe des cinq fichiers Swift vérifiée. Tests Swift enrichis, non exécutés. Aucun essai physique supplémentaire.
+
+## Begode, Gotway et Extreme Bull
+
+Les 96 profils du catalogue Gyra participent à la détection. Les noms de famille ambigus ouvrent une recherche de variantes dans la sélection de batterie. Aucun choix automatique entre deux tensions. Ajout des alias EXN et Plus, et de la lecture des unités et alarmes sur les pages modernes. La valeur 100 du relèvement est affichée comme désactivée.
+
+Référence locale Begode 1.0.52, HomeSettingActivity et HexUtil. Vérifications indépendantes Python sur 480 noms, 10 cas sans sélection et 65 536 combinaisons de bits. Analyse syntaxique réussie sur six fichiers Swift. Tests Swift ajoutés, non exécutés. Aucun essai physique. La liste locale ne garantit pas la couverture de tous les modèles commercialisés.

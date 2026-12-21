@@ -674,9 +674,11 @@ private struct BegodeReadings: View {
             Label("Begode · Lecture seule", systemImage: "gauge").font(.headline)
             if let page {
                 LabeledContent("Type de contrôleur", value: String(page.deviceType))
-                if let level = page.tiltLevel { LabeledContent("Mode pédales", value: String(level)) }
+                LabeledContent("Unité de l’écran", value: page.displayMiles ? "mph" : "km/h")
+                if let alarms = page.alarmDescription { LabeledContent("Alarmes de la roue", value: alarms) }
+                if let level = page.tiltLevel { LabeledContent("Seuil d’inclinaison", value: ["Bas", "Moyen", "Haut"][level]) }
                 if let mode = page.ambientMode { LabeledContent("Mode LED", value: String(mode)) }
-                if let speed = page.tiltbackSpeed { LabeledContent("Relèvement des pédales", value: "\(speed) km/h") }
+                if let speed = page.tiltbackSpeed { LabeledContent("Relèvement des pédales", value: speed == 100 ? "Désactivé" : "\(speed) km/h") }
                 if !canSwitch {
                     Text(reason(page)).font(.caption).foregroundStyle(Theme.warn)
                 }

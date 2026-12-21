@@ -116,6 +116,15 @@ private struct BatterySearch: View {
         let profiles = BatteryProfile.catalog.filter { $0.brand == app.currentWheel.brand }
         let matches = profiles.filter { $0.matchesSearch(search) }.sorted { $0.model.localizedStandardCompare($1.model) == .orderedAscending }
         if !profiles.isEmpty {
+            if app.currentWheel.brand == .gotway, app.currentWheel.detectedPack == nil,
+               let family = BatteryProfile.begodeName(app.currentWheel.name),
+               BatteryProfile.find(.gotway, app.currentWheel.name) == nil {
+                Button("Voir les variantes de \(family)") {
+                    search = family
+                    expanded = true
+                }.buttonStyle(.bordered)
+                Text("Vérifie la variante et la tension de pleine charge avant de choisir.").font(.caption)
+            }
             DisclosureGroup("Choisir un profil batterie · \(profiles.count)", isExpanded: $expanded) {
                 VStack(alignment: .leading, spacing: 10) {
                     TextField("Modèle, série ou tension", text: $search)

@@ -610,6 +610,16 @@ private struct CellPageBuffer {
 struct BegodeSettings: Equatable {
     let received = Date()
     let deviceType: Int
+    let displayMiles: Bool
+    let alarmProfile: Int?
+    var alarmDescription: String? {
+        switch alarmProfile {
+        case 0: return "Toutes activées"
+        case 1: return "Niveau 1 désactivé"
+        case 2: return "Niveau 2 désactivé"
+        default: return nil
+        }
+    }
     let tiltLevel: Int?
     let ambientMode: Int?
     let tiltbackSpeed: Int?
@@ -625,6 +635,9 @@ struct BegodeSettings: Equatable {
     init?(_ f: Bytes) {
         guard f.count == 24, f[18] == 4, f[19] == 24 else { return nil }
         deviceType = f.u16be(16)
+        displayMiles = f[7] & 1 != 0
+        let alarm = (f.u16be(6) >> 10) & 3
+        alarmProfile = alarm < 3 ? alarm : nil
         let level = (f.u16be(6) >> 7) & 3
         tiltLevel = level < 3 ? level : nil
         let band = f.u16be(12)

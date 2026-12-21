@@ -471,6 +471,7 @@ enum WheelCatalog {
         if n.contains("INMOTION") { return (.inmotion, name) }
         if n.contains("VESC") || n.contains("FLOAT") || n.hasPrefix("ADV") || n.hasPrefix("XR-V") { return (.vesc, name) }
         if n.contains("LYNX") || n.contains("SHERMAN") || n.contains("PATTON") || n.contains("ABRAMS") || n.contains("ORYX") || n.contains("LK") { return (.leaperkim, name) }
+        if let model = BatteryProfile.begodeName(name) { return (.gotway, model) }
         if n.hasPrefix("GOTWAY") || n.hasPrefix("GW") || n.contains("BEGODE") || n.contains("MASTER") || n.contains("EXTREME") { return (.gotway, name) }
         return (nil, name)
     }
@@ -704,8 +705,46 @@ struct BatteryProfile {
         return result
     }()
 
+    // A family label is useful for discovery, even when it cannot identify a pack.
+    private static let begodeFamilies: [String: String] = {
+        var result: [String: String] = [:]
+        for item in catalog where item.brand == .gotway {
+            let base = item.model.components(separatedBy: " (").first ?? item.model
+            result[begodeKey(base)] = base
+            let family = base.replacingOccurrences(of: #" C(30|38|40)$"#, with: "", options: .regularExpression)
+            result[begodeKey(family)] = family
+        }
+        return result
+    }()
+
+    private static func begodeKey(_ name: String) -> String {
+        var key = name.uppercased().trimmingCharacters(in: .whitespacesAndNewlines)
+        key = key.replacingOccurrences(of: #"^(EXTREME[ _-]*BULL|BEGODE|GOTWAY|GW)[ _-]*"#,
+                                       with: "", options: .regularExpression)
+        key = key.replacingOccurrences(of: #"[-_ ][A-F0-9]{4,16}$"#, with: "", options: .regularExpression)
+        return normalized(key).replacingOccurrences(of: "EX.N", with: "EXN")
+            .replacingOccurrences(of: "+", with: "PLUS")
+    }
+
+    private static let begodeLookup: [String: BatteryProfile] = {
+        var result: [String: BatteryProfile] = [:]
+        for item in catalog where item.brand == .gotway {
+            result[begodeKey(item.model)] = item
+        }
+        return result
+    }()
+
+    static func begodeName(_ name: String) -> String? {
+        let key = begodeKey(name)
+        return begodeLookup[key]?.model ?? begodeFamilies[key]
+    }
+
     func matchesSearch(_ raw: String) -> Bool {
         let q = Self.normalized(raw.replacingOccurrences(of: ",", with: "."))
+        if brand == .gotway, !q.isEmpty {
+            let alias = Self.begodeKey(raw)
+            if !alias.isEmpty && Self.begodeKey(model).contains(alias) { return true }
+        }
         return q.isEmpty || Self.normalized(model).contains(q) || q == "\(series)S" ||
             String(format: "%.1fV", Double(series) * 4.2).contains(q)
     }
@@ -723,13 +762,13 @@ struct BatteryProfile {
 
     static func find(_ brand: WheelBrand, _ name: String?) -> BatteryProfile? {
         guard var key = name?.uppercased().trimmingCharacters(in: .whitespacesAndNewlines), !key.isEmpty else { return nil }
+        if brand == .gotway { return begodeLookup[begodeKey(key)] }
         let prefixes: [String]
         switch brand {
         case .inmotion: prefixes = ["INMOTION"]
         case .nosfet: prefixes = ["NOSFET", "NF"]
         case .leaperkim: prefixes = ["LEAPERKIM", "VETERAN", "LK"]
         case .kingsong: prefixes = ["KINGSONG", "KS"]
-        case .gotway: prefixes = ["EXTREME BULL", "EXTREMEBULL", "BEGODE", "GOTWAY", "GW"]
         default: return nil
         }
         let separators = CharacterSet(charactersIn: " -_")
