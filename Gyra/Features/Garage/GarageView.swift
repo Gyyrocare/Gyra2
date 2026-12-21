@@ -67,6 +67,12 @@ struct GarageView: View {
             .padding(20).pane()
             }
 
+            if app.hasWheel {
+                NavigationLink { ErrorLogView() } label: {
+                    Label("Diagnostic Bluetooth et événements", systemImage: "waveform.path.ecg")
+                }
+            }
+
             HStack(spacing: 8) {
                 ControlButton(icon: "mappin.and.ellipse", title: L("g.where"), value: app.hasWheel ? w.lastSeen.formatted(.relative(presentation: .named)) : "—", active: false) {
                     app.selectedTab = 1
@@ -442,20 +448,6 @@ struct MaintenanceView: View {
 }
 
 // MARK: - Journal d’erreurs
-
-struct ErrorLogView: View {
-    @Environment(AppState.self) private var app
-    var body: some View {
-        ScreenScroll {
-            LargeTitle(title: L("err.title"), subtitle: L("err.lead"))
-            if let code = app.telemetry.errorCode {
-                GroupedList { ListRow(icon: "cpu", tone: .warn, title: code, subtitle: clockString(app.telemetry.timestamp)) }
-            } else {
-                infoCard(icon: "checkmark.circle", tone: .ok, title: L("err.none"), body: L("err.note"))
-            }
-        }
-    }
-}
 
 /// Capacité de la batterie saisie à la main, en Wh ou en Ah (convertie avec la tension nominale du pack).
 struct CapacityEditor: View {

@@ -740,3 +740,70 @@ enum JournalRow {
         return values.map { v in v.flatMap { $0.isFinite ? String($0) : nil } ?? "" }.joined(separator: ",")
     }
 }
+
+enum LinkEnd: String {
+    case manual, switched, bluetoothUnavailable, lost, demo
+    var unexpected: Bool { self == .lost || self == .bluetoothUnavailable }
+}
+
+struct LinkObservation: Codable, Identifiable {
+    enum Kind: String, Codable {
+        case connected, firstSample, silence, resumed, fault, cleared, manual, switched, bluetoothUnavailable, lost
+        var title: String {
+            switch self {
+            case .connected: return "Connexion Bluetooth"
+            case .firstSample: return "Première mesure"
+            case .silence: return "Mesures interrompues"
+            case .resumed: return "Mesures rétablies"
+            case .fault: return "Code transmis par la roue"
+            case .cleared: return "Code absent de la nouvelle mesure"
+            case .manual: return "Déconnexion manuelle"
+            case .switched: return "Changement de roue"
+            case .bluetoothUnavailable: return "Bluetooth indisponible"
+            case .lost: return "Connexion interrompue"
+            }
+        }
+    }
+    let id: UUID
+    let time: Date
+    let kind: Kind
+    let code: String?
+    let seconds: Double?
+    let profile: String?
+    let decoded: Int
+    let rejected: Int
+    let checksumErrors: Int
+    let signalDBm: Int?
+    let voltage: Double?
+    let speed: Double?
+}
+
+struct LinkTransitions {
+    private(set) var lastSample: Date?
+    private(set) var interrupted = false
+    private var code: String?
+    private let start: Date
+
+    init(start: Date) { self.start = start }
+
+    mutating func check(at date: Date) -> Bool {
+        guard !interrupted, let lastSample, date.timeIntervalSince(lastSample) > 3 else { return false }
+        interrupted = true
+        return true
+    }
+
+    mutating func sample(at date: Date, error: String?) -> [(LinkObservation.Kind, Double?)] {
+        var result: [(LinkObservation.Kind, Double?)] = []
+        if let lastSample {
+            let gap = date.timeIntervalSince(lastSample)
+            if interrupted || gap > 3 { result.append((.resumed, max(0, gap))) }
+        } else { result.append((.firstSample, max(0, date.timeIntervalSince(start)))) }
+        interrupted = false
+        lastSample = date
+        if error != code {
+            result.append((error == nil ? .cleared : .fault, nil))
+            code = error
+        }
+        return result
+    }
+}

@@ -62,6 +62,7 @@ final class AppState: GyraIntentHandling {
     }
     let recorder = TripRecorder()
     let journal = RideJournal()
+    let diagnostics = LinkDiagnostics()
     let fall = FallDetector()
     let emergency = EmergencyService()
     let sound = SoundEngine()
@@ -279,7 +280,11 @@ final class AppState: GyraIntentHandling {
         }
         wheel.onTelemetry = { [weak self] t in self?.ingest(t) }
         wheel.onConnected = { [weak self] d, brand in self?.connected(d, brand: brand) }
-        wheel.onDisconnected = { [weak self] in self?.disconnected() }
+        wheel.onDisconnected = { [weak self] reason, stats in self?.disconnected(reason, stats: stats) }
+        wheel.onSilence = { [weak self] date in
+            guard let self, self.diagnostics.silence(at: date, stats: self.wheel.stats) else { return }
+            self.linkNotice("Mesures de la roue interrompues")
+        }
         NotificationCenter.default.addObserver(forName: UIApplication.willTerminateNotification, object: nil, queue: .main) { [weak self] _ in
             MainActor.assumeIsolated { self?.appWillTerminate() }
         }
@@ -386,6 +391,9 @@ final class AppState: GyraIntentHandling {
     private func ingest(_ t: Telemetry) {
         telemetry = t
         identifyPack(t)
+        if wheel.physicalConnection, diagnostics.sample(t, stats: wheel.stats, signal: wheel.recentSignal(at: .now)) {
+            linkNotice("Mesures de la roue rétablies")
+        }
         var w = currentWheel
         w.cells = wheel.cells
         rideEnergy.update(t, currentAvailable: t.hasCurrent(wheel.profile),
@@ -1012,7 +1020,10 @@ final class AppState: GyraIntentHandling {
         if let saved = currentWheel.lastProfile, let preset = RideProfile(rawValue: saved) {
             settings.profile = preset
         } else { settings.profile = .city }
-        if !settings.demoMode { journal.connected(d.id) }
+        if !settings.demoMode {
+            journal.connected(d.id)
+            diagnostics.begin(d.id, profile: wheel.profile)
+        }
         lastPackIdentity = nil
         if !settings.demoMode, currentWheel.detectedPack == nil,
            let pack = BatteryProfile.find(brand, d.name) ?? (brand == .inmotion && WheelManualAction.matches(d.name) ? BatteryProfile.find(brand, "P6") : nil) {
@@ -1034,7 +1045,15 @@ final class AppState: GyraIntentHandling {
         wheel.send(.requestSettings)
     }
 
-    private func disconnected() {
+    private func linkNotice(_ message: String) {
+        guard UserDefaults.standard.bool(forKey: "gyra.linkNotices") else { return }
+        toast(.warn, "antenna.radiowaves.left.and.right", message, currentWheel.displayName)
+        if settings.voiceOn { voice.say(message, speed: telemetry.speed, urgent: true) }
+        if UIApplication.shared.applicationState != .active { Notifier.post(message, currentWheel.displayName) }
+    }
+
+    private func disconnected(_ reason: LinkEnd, stats: DecoderStats) {
+        if diagnostics.end(reason, stats: stats) { linkNotice("Connexion à la roue perdue") }
         nextPhoneCheck = .distantPast
         if enabledPhoneMonitor {
             UIDevice.current.isBatteryMonitoringEnabled = false
@@ -1072,7 +1091,7 @@ final class AppState: GyraIntentHandling {
             settings.knownWheels[i].lastLongitude = location.location?.coordinate.longitude
         }
         if recorder.isRecording, recordingWheel == settings.currentWheelID { recordBatteryHealth(atDisconnect: true) }
-        if recorder.isRecording, telemetry.speed > 5 {
+        if reason.unexpected, recorder.isRecording, telemetry.speed > 5 {
             recorder.markIncident(cause: .signalLoss, speed: telemetry.speed, pwm: telemetry.pwm, g: fall.lastG, location: location.location)
         }
         recorder.interrupt()

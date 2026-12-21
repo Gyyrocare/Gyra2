@@ -50,3 +50,15 @@ Dans l’assistant de charge, un rappel peut être programmé de 15 minutes à 2
 ## Périmètre
 
 Les fonctions liées à du matériel externe (prise pilotée, radar, capteur de pression ou lunettes) et la récupération des journaux propriétaires nécessitent des interfaces compatibles vérifiées. Ces ajouts ne changent ni les commandes de sécurité du contrôleur ni le micrologiciel.
+
+## Diagnostic Bluetooth et événements
+
+Garage → Diagnostic Bluetooth et événements affiche les mesures pour la roue sélectionnée. Le signal est affiché en dBm si iOS a fourni une mesure depuis moins de six secondes. La cadence, le nombre de trames décodées, les rejets et les erreurs de contrôle concernent la connexion actuelle.
+
+Le journal local conserve les 150 derniers événements par roue. Il note le délai avant la première mesure, les silences de plus de trois secondes après une première mesure, les reprises et les codes d’erreur transmis par les protocoles compatibles. Une absence de code ne prouve pas l’absence de panne. Les données de vitesse, de tension et de signal associées à une interruption sont les dernières observations disponibles.
+
+Les notifications de coupure et reprise sont facultatives et communes aux roues. Une déconnexion volontaire et un changement de roue ne déclenchent plus d’incident de perte de signal. Le rétablissement après une déconnexion imprévue est annoncé si les mesures reprennent sur la même roue dans les 90 secondes suivant le dernier échantillon.
+
+Pour aider au diagnostic, choisir « Incidents uniquement » ou la liste complète puis préparer le JSON. Les horaires, mesures, codes et compteurs y figurent. Le fichier ne contient ni coordonnées, ni nom de roue, ni identifiant Bluetooth. Aucun envoi automatique. La suppression depuis cet écran ne concerne que le journal d’événements de la roue sélectionnée.
+
+Pour un essai à l’arrêt sur V8 puis P6, vérifier le protocole et le délai de première mesure, déconnecter volontairement la roue puis vérifier le type d’événement. Reconnecter et vérifier que chaque roue conserve son historique.

@@ -931,3 +931,17 @@ do {
     let missing = JournalRow.encode(packet, wheel: wheelA, profile: .gotway, percent: nil, range: nil, series: nil).components(separatedBy: ",")
     check([3,4,5,6,8,9,14,15,16].allSatisfy { missing[$0].isEmpty }, "CSV no fabricated missing measurements")
 }
+
+do {
+    let time = Date(timeIntervalSince1970: 10)
+    var link = LinkTransitions(start: time)
+    check(!link.check(at: time.addingTimeInterval(4)), "no stale warning before any sample")
+    let first = link.sample(at: time.addingTimeInterval(5), error: "0x04")
+    check(first.map({ $0.0 }) == [.firstSample, .fault] && first.first?.1 == 5, "first sample and error")
+    check(link.sample(at: time.addingTimeInterval(6), error: "0x04").isEmpty, "no duplicate error")
+    check(!link.check(at: time.addingTimeInterval(9)), "three seconds boundary")
+    check(link.check(at: time.addingTimeInterval(10)) && !link.check(at: time.addingTimeInterval(11)), "single interruption")
+    let back = link.sample(at: time.addingTimeInterval(12), error: nil)
+    check(back.map({ $0.0 }) == [.resumed, .cleared] && back.first?.1 == 6, "signal recovery and code cleared")
+    check(!LinkEnd.manual.unexpected && !LinkEnd.switched.unexpected && LinkEnd.lost.unexpected, "intentional disconnects excluded")
+}

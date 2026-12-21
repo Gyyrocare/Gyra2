@@ -26,6 +26,11 @@ final class WheelManager: NSObject {
     private(set) var telemetry = Telemetry()
     private(set) var rssi: Int = -60
     private(set) var signal: Int?
+    private(set) var signalAt: Date?
+    func recentSignal(at date: Date) -> Int? {
+        guard let signalAt, (0...6).contains(date.timeIntervalSince(signalAt)) else { return nil }
+        return signal
+    }
     private(set) var profile: BLEProfile?
     private(set) var stats = DecoderStats()
     private(set) var channels: [String] = []
@@ -91,6 +96,7 @@ final class WheelManager: NSObject {
         session.subscribed()
         session.wrote(at: nil)
         signal = nil
+        signalAt = nil
         deviceID = nil
         stale = false
         hasSample = false
@@ -138,7 +144,8 @@ final class WheelManager: NSObject {
     var onTelemetry: ((Telemetry) -> Void)?
     var onMetadata: ((Telemetry) -> Void)?
     var onConnected: ((Discovered, WheelBrand) -> Void)?
-    var onDisconnected: (() -> Void)?
+    var onDisconnected: ((LinkEnd, DecoderStats) -> Void)?
+    var onSilence: ((Date) -> Void)?
     /// Chaque roue qui passe à portée (réseau anti-vol).
     var onSeen: ((String, Int) -> Void)?
 
@@ -505,7 +512,7 @@ final class WheelManager: NSObject {
         if let old = peripheral, old.identifier != p.identifier {
             old.delegate = nil
             central.cancelPeripheralConnection(old)
-            if brand != nil { onDisconnected?() }
+            if brand != nil { onDisconnected?(.switched, stats) }
         }
         clearSession()
         peripheral = p
@@ -523,7 +530,7 @@ final class WheelManager: NSObject {
             central?.cancelPeripheralConnection(p)
         }
         peripheral = nil
-        if brand != nil { onDisconnected?() }
+        if brand != nil { onDisconnected?(.manual, stats) }
         clearSession()
         state = .idle
     }
@@ -550,7 +557,7 @@ final class WheelManager: NSObject {
         connectedName = nil
         brand = nil
         telemetry = Telemetry()
-        onDisconnected?()
+        onDisconnected?(.demo, stats)
         start(demo: false)
     }
 
@@ -610,7 +617,9 @@ final class WheelManager: NSObject {
         let now = Date()
         let elapsed = now.timeIntervalSince(window)
         if elapsed >= 1 { hz = Double(count) / elapsed; count = 0; window = now }
+        let wasStale = stale
         stale = hasSample && now.timeIntervalSince(telemetry.timestamp) > 3
+        if stale && !wasStale { onSilence?(now) }
         var checked = telemetry
         checked.expirePacks(at: now)
         if checked != telemetry { telemetry = checked; onMetadata?(checked) }
@@ -800,9 +809,9 @@ final class WheelManager: NSObject {
             sniff.removeAll()
         }
         guard let proto else { return }
-        defer { stats = proto.stats }
         var t = telemetry
         let updated = proto.feed(input, into: &t, cells: cells)
+        stats = proto.stats
         if let snapshot = (proto as? InMotionV1Protocol)?.settings, snapshot != legacySettings {
             legacySettings = snapshot
         }
@@ -850,7 +859,7 @@ extension WheelManager: CBCentralManagerDelegate, CBPeripheralDelegate {
                 waiting.removeAll()
                 retryAfter.removeAll()
                 restored.removeAll()
-                if brand != nil { onDisconnected?() }
+                if brand != nil { onDisconnected?(.bluetoothUnavailable, stats) }
                 clearSession()
                 peripheral = nil
             }
@@ -963,12 +972,13 @@ extension WheelManager: CBCentralManagerDelegate, CBPeripheralDelegate {
             }
             guard self.peripheral === peripheral else { return }
             let announced = brand != nil
+            let finalStats = stats
             if !manualDisconnect { losses += 1 }
             clearSession()
             self.peripheral = nil
             state = .idle
             log("Déconnectée\(error.map { " : \($0.localizedDescription)" } ?? "")")
-            if announced { onDisconnected?() }
+            if announced { onDisconnected?(manualDisconnect ? .manual : .lost, finalStats) }
             if !announced && knownIDs.contains(id) { retryKnown(id) }
             else { reconnectKnown() }
         }
@@ -1113,6 +1123,7 @@ extension WheelManager: CBCentralManagerDelegate, CBPeripheralDelegate {
     nonisolated func peripheral(_ peripheral: CBPeripheral, didReadRSSI RSSI: NSNumber, error: Error?) {
         MainActor.assumeIsolated {
             guard self.peripheral === peripheral, error == nil, RSSI.intValue != 127 else { return }
+            signalAt = Date()
             signal = RSSI.intValue
             rssi = RSSI.intValue
         }
