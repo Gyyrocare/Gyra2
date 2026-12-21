@@ -116,6 +116,7 @@ struct HandlebarView: View {
         .background(Color.black.ignoresSafeArea())
         .contentShape(Rectangle())
         .onTapGesture { app.overlay = nil }
+        .safeAreaInset(edge: .bottom, spacing: 0) { RideHeadlight() }
         .onAppear { UIApplication.shared.isIdleTimerDisabled = true }
         .onDisappear { UIApplication.shared.isIdleTimerDisabled = false }
         .persistentSystemOverlays(.hidden)

@@ -72,7 +72,7 @@ struct RideView: View {
                         Button { app.sound.horn() } label: { Label(L("ridePlus.horn"), systemImage: "speaker.wave.3.fill") }
                     }
                 }.buttonStyle(.gyraSecondary)
-                if app.wheel.physicalConnection, let id = app.wheel.deviceID, t.speed == 0 {
+                if app.wheel.physicalConnection, let id = app.wheel.deviceID {
                     NavigationLink { WheelSetup(id: id).id(id) } label: {
                         Label(L("ridePlus.setupPrefix") + app.currentWheel.displayName, systemImage: "slider.horizontal.3")
                     }.buttonStyle(.gyraPrimary)
@@ -92,6 +92,7 @@ struct RideView: View {
             .padding(.bottom, 24)
         }
         .scrollIndicators(.hidden)
+        .safeAreaInset(edge: .bottom, spacing: 0) { RideHeadlight() }
         .background {
             if night || theme == "oled" { Color.black.ignoresSafeArea() }
             else { ScreenBackground(glow: theme == "sport" || (t.margin < 20 && app.isRiding) ? Theme.red : Theme.cyan, strength: theme == "sport" ? 0.24 : 0.10) }
@@ -606,19 +607,45 @@ private struct RideThresholds: View {
     }
 }
 
+/// Remains in place while the rest of the settings are restricted to a stop.
+struct RideHeadlight: View {
+    @Environment(AppState.self) private var app
+
+    var body: some View {
+        let w = app.wheel
+        if w.physicalConnection, let id = w.deviceID,
+           w.profile == .nosfet || w.profile == .veteran || w.showsV2Controls ||
+           w.profile == .inMotionV1 || (w.showsKSControls && w.telemetry.ksHeadlight != nil) {
+            let action = w.headlightSwitch
+            let ready = action.map { w.canSwitch($0) } ?? false
+            let on = action?.switchesOff == true
+            let title = w.lightingBusy ? "Envoi en cours…" : (ready ? (on ? "Éteindre le phare" : "Allumer le phare") : "Phare indisponible")
+            Button {
+                guard let action, w.deviceID == id, w.headlightSwitch == action, w.canSwitch(action) else { return }
+                w.applyManual(action, for: id)
+            } label: {
+                HStack(spacing: 12) {
+                    Image(systemName: on && ready ? "headlight.high.beam.fill" : "headlight.high.beam")
+                    Text(title).font(.headline)
+                    if w.lightingBusy { ProgressView().controlSize(.small) }
+                }
+                .foregroundStyle(ready ? (on ? Theme.ink : Theme.cyan) : Theme.fg2)
+                .frame(maxWidth: .infinity, minHeight: 52)
+                .background(ready && on ? Theme.cyan : Theme.ink3, in: RoundedRectangle(cornerRadius: 16))
+            }
+            .buttonStyle(.plain)
+            .disabled(!ready)
+            .padding(.horizontal, 16).padding(.vertical, 4)
+        }
+    }
+}
+
 private struct WheelSettingsPanel: View {
     @Environment(AppState.self) private var app
     let id: UUID
     @State private var kingSongExpanded = true
-    @State private var pending: WheelProposal?
-    @State private var confirming = false
-
-    private var confirmationLabel: String { pending?.action.settingDescription ?? "Annuler" }
-
     private func propose(_ request: WheelManualAction) {
-        guard let proposal = app.wheel.prepareLighting(request, for: id) else { return }
-        pending = proposal
-        confirming = true
+        app.wheel.applyManual(request, for: id)
     }
 
     var body: some View {
@@ -629,7 +656,7 @@ private struct WheelSettingsPanel: View {
                 Label(name, systemImage: "slider.horizontal.3").font(.headline)
                 Spacer()
                 if w.lightingBusy { ProgressView().controlSize(.small) }
-                Text(w.stale ? "Signal perdu" : (w.lightingReady ? L("ridePlus.stopped") : "Lecture seule"))
+                Text(w.stale ? "Signal perdu" : (w.lightingReady ? L("ridePlus.stopped") : (w.telemetry.speed > 0 ? "En mouvement" : "Lecture seule")))
                     .font(.caption.weight(.medium))
                     .foregroundStyle(w.lightingReady ? Theme.ok : Theme.fg2)
             }
@@ -645,19 +672,13 @@ private struct WheelSettingsPanel: View {
                 }
             }
             if let error = w.telemetry.errorCode { Text("Erreur contrôleur " + error).foregroundStyle(Theme.warn) }
-            if !w.lightingReady { Text("Commandes disponibles à l’arrêt avec des mesures récentes.").font(.caption) }
+            if !w.lightingReady { Text("En roulant, seul le phare est disponible si la roue en transmet l’état.").font(.caption) }
             if !w.lightingResult.isEmpty { Text(w.lightingResult).font(.footnote.weight(.medium)) }
             Text("Expérimental · Bridage non appliqué par Gyra").font(.caption2).foregroundStyle(Theme.warn)
         }
         .tint(Theme.cyan)
         .padding(16).pane()
-        .confirmationDialog("Confirme que la \(name) connectée est à l’arrêt.", isPresented: $confirming, titleVisibility: .visible) {
-            Button(confirmationLabel) {
-                if let pending { app.wheel.requestLighting(pending) }
-                pending = nil
-            }
-            Button("Annuler", role: .cancel) { pending = nil }
-        }
+
     }
 }
 
@@ -721,19 +742,19 @@ private struct InMotionPanel: View {
             if let on = legacy?.headlight ?? w.telemetry.lightOn {
                 WheelLightButton(title: "Phare", icon: "headlight.high.beam.fill", on: on) {
                     propose(.headlight(!on))
-                }
+                }.disabled(!w.canSwitch(.headlight(!on)))
             }
             if let leds = legacy?.leds {
                 WheelLightButton(title: "LED", icon: "lightbulb.fill", on: leds) {
                     propose(.legacyLEDs(!leds))
-                }
+                }.disabled(!enabled)
             }
             if let day = p6?.daytime ?? w.vSettings?.daytime {
                 WheelLightButton(title: "Feux de jour", icon: "sun.max.fill", on: day) {
                     propose(.daytime(!day))
-                }.disabled(!fresh)
+                }.disabled(!enabled || !fresh)
             }
-        }.disabled(!enabled)
+        }
         if let level = legacy?.volume ?? p6?.volume ?? w.vSettings?.volume {
             WheelLevelRow(title: "Volume", value: level) { propose(.volume($0)) }
                 .disabled(!enabled || !fresh)
@@ -834,9 +855,12 @@ private struct VeteranReadings: View {
             Label("Pédales · lecture seule", systemImage: "lock.fill").font(.subheadline.bold())
             LabeledContent("Inclinaison", value: angle.map { nf($0, 2) + "°" } ?? "En attente")
             if t.firmwareCode == 504005 {
-                DisclosureGroup("Vérifier l’angle sur la Xeno") {
+                DisclosureGroup("Inclinaison · réglage ANG sur la Xeno") {
                     VStack(alignment: .leading, spacing: 8) {
                         Text("À l’arrêt, mémorise l’angle ici. Sur l’écran de la Xeno, utilise ANG pour l’inclinaison avant/arrière. CAL correspond au calibrage du gyroscope.")
+                        if let url = URL(string: "https://manuals.plus/m/e45ff714a1d194428d22dc32435b4135b95da9d4cc6bbb2ce96016b67403c556_optim.pdf#page=11") {
+                            Link("Voir les boutons dans le manuel Xeno (p. 11–12)", destination: url)
+                        }
                         if let baseline, let markedAt {
                             LabeledContent("Avant", value: nf(baseline, 2) + "°")
                             if let stamp = t.tiltReceived, stamp > markedAt, let angle {
@@ -878,14 +902,14 @@ private struct VeteranPanel: View {
             if let on = s.light {
                 WheelLightButton(title: "Phare", icon: "headlight.high.beam.fill", on: on) {
                     propose(.veteran(s.firmware, .lamp(!on)))
-                }
+                }.disabled(!w.canSwitch(.veteran(s.firmware, .lamp(!on))))
             }
             if let mode = s.display, w.veteranWriteLimit >= 23 {
                 Button(mode == 0 ? "Écran · km/h" : "Écran · mph") {
                     propose(.veteran(s.firmware, .display(1 - mode)))
-                }.buttonStyle(.bordered)
+                }.buttonStyle(.bordered).disabled(!enabled)
             }
-        }.disabled(!enabled)
+        }
         if let level = s.beeper, w.veteranWriteLimit >= 28 {
             WheelLevelRow(title: "Volume des bips", value: level) {
                 propose(.veteran(s.firmware, .beeper($0)))
@@ -1025,8 +1049,8 @@ struct WheelSetup: View {
         let title = app.settings.knownWheels.first { $0.id == id }?.displayName ?? "Roue"
         ScreenScroll {
             LargeTitle(title: title, subtitle: L("ridePlus.setup"))
-            if w.physicalConnection && w.deviceID == id && w.hasSample && !w.stale && w.telemetry.speed == 0 {
-                RidePresetPicker()
+            if w.physicalConnection && w.deviceID == id && w.hasSample && !w.stale {
+                if w.telemetry.speed == 0 { RidePresetPicker() }
                     if app.wheel.showsV2Controls || app.wheel.showsLegacyControls || app.wheel.showsKSControls || app.wheel.showsVeteranControls, let id = app.wheel.deviceID {
                         WheelSettingsPanel(id: id).id(id)
                     } else if app.wheel.profile == .nosfet || app.wheel.profile == .veteran {
@@ -1048,10 +1072,10 @@ struct WheelSetup: View {
                     } else {
                         Text("Lecture seule • Bridage non appliqué par Gyra").font(.caption.bold()).foregroundStyle(Theme.warn)
                     }
-                RideThresholds()
+                if w.telemetry.speed == 0 { RideThresholds() }
                 if !w.telemetry.bms.isEmpty { PackComparison(t: w.telemetry) }
             } else {
-                Text("Connecte cette roue à l’arrêt et attends des données récentes pour accéder aux commandes.").padding().pane()
+                Text("Connecte cette roue et attends des données récentes.").padding().pane()
             }
             NavigationLink { CaptureComparison() } label: { Label("Comparer deux captures Bluetooth", systemImage: "doc.on.doc") }.buttonStyle(.gyraSecondary)
             NavigationLink { ControlChecksView(device: id) } label: { Label(L("ridePlus.journal"), systemImage: "checklist") }.buttonStyle(.gyraSecondary)

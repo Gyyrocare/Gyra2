@@ -1079,3 +1079,24 @@ do {
     check(!settings.matches(.beeper(35)) && settings.packet(.beeper(40)) == nil, "Xeno needs readback and small steps")
     print("PASS NOSFET Xeno 504005 BLE write selection")
 }
+
+do {
+    let identity = WheelControlIdentity(device: UUID(), connection: UUID(), profile: .nosfet, model: "Xeno", firmware: "504.0.5", firmwareCode: 504005)
+    var ride = Telemetry()
+    ride.sampleReceived = true; ride.timestamp = instant; ride.speed = 22; ride.voltage = 120
+    let lamp = WheelManualAction.veteran(504005, .lamp(false))
+    let packet = Data([13])
+    let request = WheelProposal(action: lamp, identity: identity, stoppedSince: nil, originalLevel: nil, packet: packet, created: instant)
+    check(lamp.permitted(ride, since: nil, at: instant) && lamp.switchesOff, "Xeno rolling headlight off")
+    check(WheelManualAction.veteran(504005, .lamp(true)).permitted(ride, since: nil, at: instant), "rolling headlight on")
+    check(request.valid(identity: identity, stoppedSince: stop, level: nil, packet: packet, at: instant), "headlight survives stop")
+    check(!request.valid(identity: originalID, stoppedSince: nil, level: nil, packet: packet, at: instant), "no wheel change")
+    check(request.readback(identity: identity, stoppedSince: nil, sample: ride, subscribed: true, awaitingWrite: false, sent: instant, now: instant) == .eligible, "rolling readback")
+    for item: WheelManualAction in [.volume(50), .daytime(true), .legacyLEDs(false), .veteran(504005,.beeper(35)), .veteran(504005,.brightness(60)), .veteran(504005,.display(1)), .ksHeadlight(.automatic,0)] {
+        check(!item.permitted(ride, since: nil, at: instant), "only direct headlight in motion")
+    }
+    check(!lamp.permitted(ride, since: nil, at: instant.addingTimeInterval(2)), "stale headlight")
+    ride.errorCode = "error"
+    check(!lamp.permitted(ride, since: nil, at: instant), "faulted headlight")
+    print("PASS rolling headlight and stationary-only settings")
+}

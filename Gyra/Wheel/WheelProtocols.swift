@@ -861,7 +861,7 @@ struct WheelControlIdentity: Equatable {
 struct WheelProposal: Equatable {
     let action: WheelManualAction
     let identity: WheelControlIdentity
-    let stoppedSince: Date
+    let stoppedSince: Date?
     let originalLevel: Int?
     let packet: Data
     let created: Date
@@ -876,8 +876,10 @@ struct WheelProposal: Equatable {
                   sample: Telemetry, subscribed: Bool, awaitingWrite: Bool,
                   sent: Date, now: Date) -> ReadbackState {
         guard identity == current else { return .changed }
-        guard subscribed, stop == stoppedSince, sample.sampleReceived, sample.errorCode == nil,
-              sample.speed == 0, sample.voltage > 0 else { return .interrupted }
+        guard subscribed, sample.sampleReceived, sample.errorCode == nil, sample.voltage > 0,
+              sample.speed.isFinite, sample.speed >= 0,
+              action.isHeadlightSwitch || (stop != nil && stop == stoppedSince && sample.speed == 0)
+        else { return .interrupted }
         let timeout: Double
         if case .veteran = action { timeout = 12 } else { timeout = 3 }
         guard sent >= created, (0...timeout).contains(now.timeIntervalSince(sent)) else { return .expired }
@@ -887,7 +889,7 @@ struct WheelProposal: Equatable {
 
     func valid(identity current: WheelControlIdentity?, stoppedSince stop: Date?,
                level: Int?, packet candidate: Data?, at now: Date) -> Bool {
-        identity == current && stoppedSince == stop && originalLevel == level &&
+        identity == current && (action.isHeadlightSwitch || (stop != nil && stoppedSince == stop)) && originalLevel == level &&
         candidate == packet && (0...15).contains(now.timeIntervalSince(created))
     }
 }
@@ -904,6 +906,27 @@ enum WheelManualAction: Equatable {
     case volume(Int)
     case headlight(Bool)
     case daytime(Bool)
+
+    // Only explicit front-lamp on/off requests may cross a stop or start.
+    var isHeadlightSwitch: Bool {
+        switch self {
+        case .headlight, .veteran(_, .lamp), .ksHeadlight(.on, _), .ksHeadlight(.off, _): return true
+        default: return false
+        }
+    }
+
+    var switchesOff: Bool {
+        switch self {
+        case .headlight(false), .veteran(_, .lamp(false)), .ksHeadlight(.off, _): return true
+        default: return false
+        }
+    }
+
+    func permitted(_ sample: Telemetry, since stopped: Date?, at now: Date) -> Bool {
+        if !isHeadlightSwitch { return Self.allowed(sample, since: stopped, at: now) }
+        return sample.sampleReceived && sample.errorCode == nil && sample.voltage > 0 &&
+            sample.speed.isFinite && sample.speed >= 0 && (0...1).contains(now.timeIntervalSince(sample.timestamp))
+    }
 
     static func allowed(_ sample: Telemetry, since stopped: Date?, at now: Date) -> Bool {
         guard let stopped, sample.sampleReceived, sample.errorCode == nil,

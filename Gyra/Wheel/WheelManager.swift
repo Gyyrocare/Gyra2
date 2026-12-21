@@ -337,10 +337,36 @@ final class WheelManager: NSObject {
         }
     }
 
+    private func ready(for action: WheelManualAction) -> Bool {
+        guard physicalConnection, notifyReady, hasSample, !stale, !pickerOpen else { return false }
+        return action.permitted(telemetry, since: stoppedSince, at: .now)
+    }
+
+    var headlightSwitch: WheelManualAction? {
+        if showsVeteranControls, let s = telemetry.veteranSettings, let on = s.light {
+            return .veteran(s.firmware, .lamp(!on))
+        }
+        if showsLegacyControls, let on = legacySettings?.headlight { return .headlight(!on) }
+        if showsV2Controls, let on = telemetry.lightOn { return .headlight(!on) }
+        if showsKSControls, let state = telemetry.ksHeadlight, state.mode != .automatic {
+            return .ksHeadlight(state.mode == .on ? .off : .on, state.voiceByte)
+        }
+        return nil
+    }
+
+    func canSwitch(_ action: WheelManualAction) -> Bool {
+        action.isHeadlightSwitch && !lightingBusy && ready(for: action) && manualPacket(action) != nil
+    }
+
+    func applyManual(_ action: WheelManualAction, for id: UUID) {
+        guard let proposal = prepareLighting(action, for: id) else { return }
+        requestLighting(proposal)
+    }
+
     func prepareLighting(_ action: WheelManualAction, for id: UUID) -> WheelProposal? {
-        guard let identity = controlIdentity, identity.device == id, lightingReady,
-              !lightingBusy, !pickerOpen, let stoppedSince, let packet = manualPacket(action) else {
-            lightingResult = "Réglage indisponible. Relis les valeurs à l’arrêt."
+        guard let identity = controlIdentity, identity.device == id, ready(for: action),
+              !lightingBusy, let packet = manualPacket(action) else {
+            lightingResult = action.isHeadlightSwitch ? "État du phare indisponible." : "Réglage indisponible. Relis les valeurs à l’arrêt."
             return nil
         }
         return WheelProposal(action: action, identity: identity, stoppedSince: stoppedSince,
@@ -348,7 +374,7 @@ final class WheelManager: NSObject {
     }
 
     private func stillValid(_ proposal: WheelProposal) -> Bool {
-        lightingReady && !pickerOpen &&
+        ready(for: proposal.action) &&
         proposal.valid(identity: controlIdentity, stoppedSince: stoppedSince,
                        level: originalLevel(for: proposal.action), packet: manualPacket(proposal.action), at: .now)
     }
@@ -356,7 +382,7 @@ final class WheelManager: NSObject {
     func requestLighting(_ proposal: WheelProposal) {
         guard !lightingBusy else { return }
         guard stillValid(proposal) else {
-            lightingResult = "La confirmation a expiré ou la roue a changé. Vérifie le réglage puis réessaie."
+            lightingResult = "La roue ou son état a changé. Vérifie le réglage puis réessaie."
             return
         }
         guard Date().timeIntervalSince(lastLightingWrite) >= 1 else {
@@ -389,7 +415,7 @@ final class WheelManager: NSObject {
         }
         let action = proposal.action
         guard let sent = lightingSentAt else {
-            if !lightingReady || pickerOpen || Date().timeIntervalSince(lightingQueuedAt) > 1 {
+            if !ready(for: action) || Date().timeIntervalSince(lightingQueuedAt) > 1 {
                 finishLighting("Commande annulée avant envoi.")
             }
             return
