@@ -53,6 +53,20 @@ private extension Array where Element == UInt8 {
 
 // MARK: - Leaperkim / Veteran (Lynx, Sherman, Patton, Abrams, Oryx, Nosfet)
 
+/// A long GATT write is one application packet. Never split the controller frame.
+struct VeteranWriteOptions {
+    let direct: Int
+    let acknowledged: Int
+    enum Route { case direct, acknowledged }
+    var maximum: Int { max(direct, acknowledged) }
+    func route(bytes: Int) -> Route? {
+        guard bytes > 0 else { return nil }
+        if bytes <= direct { return .direct }
+        if bytes <= acknowledged { return .acknowledged }
+        return nil
+    }
+}
+
 enum VeteranChange: Equatable {
     case beeper(Int)
     case lamp(Bool)

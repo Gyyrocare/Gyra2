@@ -822,6 +822,8 @@ private struct P6ExteriorPanel: View {
 
 private struct VeteranReadings: View {
     let t: Telemetry
+    @State private var baseline: Double?
+    @State private var markedAt: Date?
     var body: some View {
         let angle = t.tiltReceived.flatMap { stamp -> Double? in
             guard (0...15).contains(Date().timeIntervalSince(stamp)) else { return nil }
@@ -831,6 +833,24 @@ private struct VeteranReadings: View {
             Divider()
             Label("Pédales · lecture seule", systemImage: "lock.fill").font(.subheadline.bold())
             LabeledContent("Inclinaison", value: angle.map { nf($0, 2) + "°" } ?? "En attente")
+            if t.firmwareCode == 504005 {
+                DisclosureGroup("Vérifier l’angle sur la Xeno") {
+                    VStack(alignment: .leading, spacing: 8) {
+                        Text("À l’arrêt, mémorise l’angle ici. Sur l’écran de la Xeno, utilise ANG pour l’inclinaison avant/arrière. CAL correspond au calibrage du gyroscope.")
+                        if let baseline, let markedAt {
+                            LabeledContent("Avant", value: nf(baseline, 2) + "°")
+                            if let stamp = t.tiltReceived, stamp > markedAt, let angle {
+                                LabeledContent("Dernière lecture", value: nf(angle, 2) + "°")
+                                LabeledContent("Variation", value: nf(angle - baseline, 2) + "°")
+                            } else { Text("En attente d’une nouvelle lecture…") }
+                        }
+                        Button(baseline == nil ? "Mémoriser l’angle actuel" : "Actualiser la référence") {
+                            baseline = angle
+                            markedAt = .now
+                        }.buttonStyle(.bordered).disabled(angle == nil || t.speed != 0)
+                    }.padding(.top, 6).font(.footnote)
+                }
+            }
             if let mode = t.pedals { LabeledContent("Dureté", value: L("ped.\(mode.rawValue)")) }
             if let s = t.veteranSettings, (0...15).contains(Date().timeIntervalSince(s.received)) {
                 if let level = s.sensitivity { LabeledContent("Sensibilité", value: "\(level) %") }
@@ -881,7 +901,12 @@ private struct VeteranPanel: View {
         DisclosureGroup("Données de la roue") {
             VStack(spacing: 8) {
                 LabeledContent("Code firmware", value: String(s.firmware))
-                LabeledContent("Écriture Bluetooth", value: "\(w.veteranWriteLimit) octets")
+                let channels = w.veteranWrites
+                LabeledContent("Sans réponse", value: channels.direct > 0 ? "\(channels.direct) octets" : "Indisponible")
+                LabeledContent("Avec réponse", value: channels.acknowledged > 0 ? "\(channels.acknowledged) octets" : "Indisponible")
+                if channels.acknowledged > channels.direct {
+                    Text("Les tailles indiquées sont celles annoncées par iOS. Seule la relecture du réglage confirme son application.").font(.caption)
+                }
                 if let mode = s.display { LabeledContent("Unité de l’écran", value: mode == 0 ? "km/h" : "mph") }
                 if let level = s.beeper, w.veteranWriteLimit < 28 { LabeledContent("Volume des bips", value: "\(level) %") }
                 if s.beeper != nil && w.veteranWriteLimit < 28 { Text("La commande des bips nécessite 28 octets.").font(.caption) }

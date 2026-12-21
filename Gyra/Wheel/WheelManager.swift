@@ -249,12 +249,16 @@ final class WheelManager: NSObject {
         (proto as? InMotionV2Protocol)?.refreshSettings()
     }
 
-    var veteranWriteLimit: Int {
+    var veteranWrites: VeteranWriteOptions {
         guard state == .connected, profile == .veteran || profile == .nosfet,
-              let p = peripheral, let c = writeChar, c.uuid == BLEIDs.serialChar else { return 0 }
-        let type: CBCharacteristicWriteType = c.properties.contains(.writeWithoutResponse) ? .withoutResponse : .withResponse
-        return p.maximumWriteValueLength(for: type)
+              let p = peripheral, let c = writeChar, c.uuid == BLEIDs.serialChar else {
+            return VeteranWriteOptions(direct: 0, acknowledged: 0)
+        }
+        let direct = c.properties.contains(.writeWithoutResponse) ? p.maximumWriteValueLength(for: .withoutResponse) : 0
+        let acknowledged = c.properties.contains(.write) ? p.maximumWriteValueLength(for: .withResponse) : 0
+        return VeteranWriteOptions(direct: direct, acknowledged: acknowledged)
     }
+    var veteranWriteLimit: Int { veteranWrites.maximum }
     var showsVeteranControls: Bool {
         guard let s = telemetry.veteranSettings, s.firmware == telemetry.firmwareCode,
               (0...15).contains(Date().timeIntervalSince(s.received)) else { return false }
@@ -272,8 +276,9 @@ final class WheelManager: NSObject {
 
     private func manualPacket(_ action: WheelManualAction) -> Data? {
         if showsVeteranControls, case .veteran(let firmware, let change) = action,
-           let s = telemetry.veteranSettings, s.firmware == firmware {
-            return s.packet(change)
+           let s = telemetry.veteranSettings, s.firmware == firmware,
+           let packet = s.packet(change), veteranWrites.route(bytes: packet.count) != nil {
+            return packet
         }
         if showsLegacyControls, case .headlight(let target) = action {
             return (proto as? InMotionV1Protocol)?.headlightPacket(target)
@@ -648,7 +653,15 @@ final class WheelManager: NSObject {
     private func flushOne() {
         checkLighting()
         guard state == .connected, notifyReady, !writePending, let p = peripheral, let c = writeChar else { return }
-        if c.properties.contains(.writeWithoutResponse), !p.canSendWriteWithoutResponse { return }
+        var type: CBCharacteristicWriteType = c.properties.contains(.writeWithoutResponse) ? .withoutResponse : .withResponse
+        if let proposal = activeProposal, lightingSentAt == nil, case .veteran = proposal.action {
+            guard let route = veteranWrites.route(bytes: proposal.packet.count) else {
+                finishLighting("Écriture indisponible pour cette taille de commande.")
+                return
+            }
+            type = route == .direct ? .withoutResponse : .withResponse
+        }
+        if type == .withoutResponse && !p.canSendWriteWithoutResponse { return }
         var data: Data
         var sendingLight = false
         if let proposal = activeProposal, lightingSentAt == nil, profile != .inMotionV1 || queue.isEmpty {
@@ -662,7 +675,6 @@ final class WheelManager: NSObject {
             guard !queue.isEmpty else { return }
             data = queue.removeFirst()
         }
-        let type: CBCharacteristicWriteType = c.properties.contains(.writeWithoutResponse) ? .withoutResponse : .withResponse
         let maximum = p.maximumWriteValueLength(for: type)
         if sendingLight, let original = legacyPartial {
             guard data == original, data.count == 21, maximum >= 2 else {
@@ -1129,7 +1141,9 @@ extension WheelManager: CBCentralManagerDelegate, CBPeripheralDelegate {
             writePending = false
             session.wrote(at: nil)
             ackMS = error == nil ? Int(Date().timeIntervalSince(writeStart) * 1000) : nil
-            if error != nil, legacyPartial != nil || lightingSentAt == writeStart { finishLighting("Échec de l’écriture Bluetooth.") }
+            if let error, legacyPartial != nil || lightingSentAt == writeStart {
+                finishLighting("Écriture non confirmée. " + error.localizedDescription)
+            }
             if let error {
                 queue.removeAll()
                 log("Écriture BLE échouée : \(error.localizedDescription)")

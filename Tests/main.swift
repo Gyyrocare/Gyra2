@@ -1059,3 +1059,23 @@ do {
     check(sample.bms.isEmpty, "no cross-firmware assembly")
     print("PASS Xeno BMS atomic publication")
 }
+
+do {
+    let short = VeteranWriteOptions(direct: 20, acknowledged: 0)
+    let dual = VeteranWriteOptions(direct: 20, acknowledged: 512)
+    let partial = VeteranWriteOptions(direct: 20, acknowledged: 23)
+    let ackOnly = VeteranWriteOptions(direct: 0, acknowledged: 28)
+    var bytes = [UInt8](repeating: 0, count: 87)
+    bytes[46] = 8; bytes[55] = 30; bytes[63] = 30
+    let settings = VeteranSettings(Bytes(bytes), firmware: 504005, brand: .nosfet)!
+    let units = settings.packet(.display(1))!
+    let beeps = settings.packet(.beeper(35))!
+    check(units.count == 23 && beeps.count == 28, "Xeno command sizes")
+    check(short.route(bytes: units.count) == nil && short.route(bytes: beeps.count) == nil, "no split on 20 bytes")
+    check(dual.route(bytes: 13) == .direct && dual.route(bytes: 20) == .direct, "Xeno short writes unchanged")
+    check(dual.route(bytes: units.count) == .acknowledged && dual.route(bytes: beeps.count) == .acknowledged, "long acknowledged writes")
+    check(partial.route(bytes: 23) == .acknowledged && partial.route(bytes: 28) == nil, "per command limits")
+    check(ackOnly.route(bytes: 28) == .acknowledged && ackOnly.route(bytes: 0) == nil, "response only")
+    check(!settings.matches(.beeper(35)) && settings.packet(.beeper(40)) == nil, "Xeno needs readback and small steps")
+    print("PASS NOSFET Xeno 504005 BLE write selection")
+}
