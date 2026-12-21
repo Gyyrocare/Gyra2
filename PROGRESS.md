@@ -9,3 +9,10 @@
 ## Retour sur le blocage Xeno 504005
 
 Recherche de journaux Bluetooth dans les téléchargements et les sorties locales, puis dans les archives NOSFET Android 2.0, Nouveau dossier et EUC. Aucun fichier de capture HCI ou PCAP identifiable par son nom. Les essais synthétiques vérifient le lecteur de traces. Pour valider le réglage, il manque une observation réelle sur ce firmware avec la valeur initiale, la commande officielle et deux relectures concordantes à l’arrêt. Aucune commande envoyée.
+
+## BMS et comparaison des packs
+
+- Inclinaison Xeno reportée aux essais physiques à la demande du propriétaire.
+- Graphiques des cellules par pack avec repérage de tous les minima. Échelle commune pour des packs de même taille dont les relevés sont espacés de dix secondes au maximum. Cette fenêtre reprend celle de la comparaison NOSFET.
+- Les packs qui transmettent seulement un état, des cycles ou des températures restent visibles. Les mesures KingSong figurent dans les réglages. Le BMS NOSFET reste sous Batterie et alimentation pour éviter le doublon.
+- Vérification syntaxique des cinq fichiers Swift réussie. Six assertions ajoutées au banc Swift pour les relevés décalés, incomplets et expirés. Exécution du banc et contrôle visuel iOS en attente, aucun compilateur Swift local.

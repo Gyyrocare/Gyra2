@@ -163,6 +163,25 @@ for i in 2...3 {
     msg[17] = UInt8(i)
     _ = king.feed(Data(msg), into: &info, cells: 14)
 }
+do {
+    var sample = Telemetry()
+    let time = Date()
+    sample.bms = [0: [3.8, 3.9], 1: [3.7, 4.0]]
+    sample.cellDates = [0: time]
+    check(sample.sharedCellRange == nil, "missing timestamp isolates BMS scales")
+    sample.cellDates[1] = time.addingTimeInterval(10)
+    check(sample.sharedCellRange == (3.7...4.0), "synchronous BMS scale")
+    sample.cellDates[1] = time.addingTimeInterval(11)
+    check(sample.sharedCellRange == nil, "unsynchronized BMS scales")
+    sample.cellDates[1] = time
+    sample.bms[1] = [3.7, 4.0, 3.9]
+    check(sample.sharedCellRange == nil, "different series counts")
+    sample.packTemperatures[3] = [25]
+    sample.temperatureDates[3] = time.addingTimeInterval(5)
+    check(sample.batteryPackIDs == [0,1,3], "include temperature-only packs")
+    sample.expirePacks(at: time.addingTimeInterval(61))
+    check(sample.batteryPackIDs == [3] && sample.sharedCellRange == nil, "expire cell pages independently")
+}
 check(info.bms[0]?.count == 14, "KS two pages")
 do {
     var frame = msg

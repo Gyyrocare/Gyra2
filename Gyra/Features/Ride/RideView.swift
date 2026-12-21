@@ -1321,7 +1321,10 @@ struct WheelSetup: View {
                     SessionSettingsReport().id(w.connectionID)
                     RideThresholds()
                 }
-                if !w.telemetry.bms.isEmpty || !w.telemetry.packReception.isEmpty { PackComparison(t: w.telemetry) }
+                if w.profile != .nosfet, !w.telemetry.batteryPackIDs.isEmpty || !w.telemetry.packReception.isEmpty {
+                    PackComparison(t: w.telemetry)
+                    NavigationLink { CellsView() } label: { Label("Détail des cellules", systemImage: "battery.75percent") }
+                }
             } else {
                 Text("Connecte cette roue et attends des données récentes.").padding().pane()
             }

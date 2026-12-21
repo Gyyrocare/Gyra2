@@ -305,6 +305,28 @@ struct Telemetry: Equatable {
         }
     }
 
+    var batteryPackIDs: [Int] {
+        var ids = Set(bms.keys)
+        ids.formUnion(packStatus.keys)
+        ids.formUnion(packCycles.keys)
+        ids.formUnion(packTemperatures.keys)
+        if nosfetSeries == nil { ids.formUnion(packCurrentMagnitude.keys) }
+        return ids.sorted()
+    }
+
+    // Only align graphs across packs measured in the same time window.
+    var sharedCellRange: ClosedRange<Double>? {
+        guard bms.count > 1, let count = bms.values.first?.count, count > 1,
+              bms.values.allSatisfy({ $0.count == count }) else { return nil }
+        let dates = bms.keys.compactMap { cellDates[$0] }
+        guard dates.count == bms.count, let start = dates.min(), let end = dates.max(),
+              end.timeIntervalSince(start) <= 10 else { return nil }
+        let values = bms.values.flatMap { $0 }
+        guard values.allSatisfy({ $0.isFinite && $0 > 0 }),
+              let low = values.min(), let high = values.max() else { return nil }
+        return low...high
+    }
+
     var maximumCellGap: Double? {
         let groups = bms.isEmpty ? [cellVoltages] : Array(bms.values)
         return groups.compactMap { cells -> Double? in

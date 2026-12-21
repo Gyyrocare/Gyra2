@@ -21,7 +21,7 @@ struct GarageView: View {
                 NavRow(icon: "square.grid.3x3.fill", tone: app.telemetry.maximumCellGap == nil || app.wheel.stale ? .neutral : (app.telemetry.maximumCellGap ?? 0) > 40 ? .warn : .ok, title: L("cells.title"), subtitle: app.wheel.stale ? "Signal perdu" : app.telemetry.maximumCellGap.map { L("cells.sub", ["v": nf($0)]) } ?? "Aucune cellule reçue") { CellsView() }
                 NavRow(icon: "powerplug.fill", tone: .cyan, title: L("chg.assistant"), subtitle: L("chg.assistSub")) { ChargeView() }
             }
-            if app.isConnected { PackComparison(t: app.telemetry) }
+            if app.isConnected && !app.wheel.stale { PackComparison(t: app.telemetry) }
         }
         .navigationBarTitleDisplayMode(.inline)
     }
@@ -292,6 +292,35 @@ struct BatteryHealthView: View {
 
 // MARK: - Cellules
 
+private struct CellVoltageBars: View {
+    let values: [Double]
+    let scale: ClosedRange<Double>
+
+    var body: some View {
+        let minimum = values.min()
+        let maximum = values.max()
+        VStack(spacing: 4) {
+            HStack(alignment: .bottom, spacing: 1) {
+                ForEach(values.indices, id: \.self) { i in
+                    let lowest = minimum != maximum && values[i] == minimum
+                    RoundedRectangle(cornerRadius: 2)
+                        .fill(lowest ? Theme.warn : Theme.cyan)
+                        .frame(height: CellsView.barHeight(values[i], scale.lowerBound, scale.upperBound))
+                }
+            }.frame(height: 46, alignment: .bottom).accessibilityHidden(true)
+            HStack {
+                Text("n° 1")
+                Spacer()
+                Text("n° \(values.count)")
+            }.font(.caption2).foregroundStyle(Theme.fg2)
+            if let minimum, let maximum, minimum != maximum {
+                let indices = values.indices.filter { values[$0] == minimum }.map { String($0 + 1) }
+                Text("Minimum · n° " + indices.joined(separator: ", ")).font(.caption).foregroundStyle(Theme.warn)
+            }
+        }
+    }
+}
+
 struct CellsView: View {
     @Environment(AppState.self) private var app
 
@@ -313,6 +342,11 @@ struct CellsView: View {
             if app.wheel.stale || !app.isConnected {
                 Text("Télémétrie périmée").foregroundStyle(Theme.warn)
             } else if !app.telemetry.bms.isEmpty {
+                let scale = app.telemetry.sharedCellRange
+                if app.telemetry.bms.count > 1 {
+                    Text(scale == nil ? "Échelles séparées · relevés décalés ou tailles différentes" : "Même échelle de tension pour tous les packs")
+                        .font(.caption).foregroundStyle(Theme.fg2)
+                }
                 ForEach(app.telemetry.bms.keys.sorted(), id: \.self) { id in
                     let values = app.telemetry.bms[id] ?? []
                     if let low = values.min(), let high = values.max() {
@@ -324,6 +358,7 @@ struct CellsView: View {
                                 Text("Relevé complet · " + stamp.formatted(date: .omitted, time: .standard))
                                     .font(.caption.monospacedDigit()).foregroundStyle(Theme.fg2)
                             }
+                            CellVoltageBars(values: values, scale: scale ?? (low...high))
                             LazyVGrid(columns: [GridItem(.adaptive(minimum: 88))]) {
                                 ForEach(values.indices, id: \.self) { i in
                                     Text("\(i + 1) · \(nf(values[i], 3)) V").font(.caption.monospacedDigit())

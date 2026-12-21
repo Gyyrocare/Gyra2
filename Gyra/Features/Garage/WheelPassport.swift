@@ -76,8 +76,7 @@ struct NosfetPackOverview: View {
 struct PackComparison: View {
     let t: Telemetry
     var body: some View {
-        let currentKeys = t.nosfetSeries == nil ? Set(t.packCurrentMagnitude.keys) : Set<Int>()
-        let keys = Set(t.bms.keys).union(t.packCycles.keys).union(t.packTemperatures.keys).union(currentKeys).sorted()
+        let keys = t.batteryPackIDs
         NosfetPackOverview(t: t)
         PackReceptionView(t: t)
         if !keys.isEmpty {
@@ -88,7 +87,7 @@ struct PackComparison: View {
                         Text(t.nosfetSeries == nil ? "Pack \(key + 1)" : (key == 0 ? "Pack gauche" : "Pack droit")).font(.headline)
                         Spacer()
                         if let stamp = t.cellDates[key] {
-                            Text(stamp, style: .time).font(.caption.monospacedDigit()).foregroundStyle(Theme.fg2)
+                            Text(stamp.formatted(date: .omitted, time: .standard)).font(.caption.monospacedDigit()).foregroundStyle(Theme.fg2)
                         }
                     }
                     if cells.count > 1, let low = cells.min(), let high = cells.max() {
@@ -98,6 +97,12 @@ struct PackComparison: View {
                         }
                         LabeledContent("Cellules", value: "\(nf(low, 3)) – \(nf(high, 3)) V")
                         LabeledContent("Écart", value: "\(nf((high - low) * 1000)) mV")
+                    }
+                    if let status = t.packStatus[key] {
+                        LabeledContent("Tension du pack", value: nf(status.voltage, 2) + " V")
+                        LabeledContent("Courant", value: nf(status.current, 2) + " A")
+                        if let charge = status.charge { LabeledContent("Charge", value: "\(charge) %") }
+                        if let health = status.health { LabeledContent("Capacité / nominale", value: "\(health) %") }
                     }
                     if let n = t.packCycles[key] { LabeledContent("Cycles", value: String(n)) }
                     if t.nosfetSeries == nil, let amps = t.packCurrentMagnitude[key] {
