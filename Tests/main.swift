@@ -164,6 +164,25 @@ for i in 2...3 {
     _ = king.feed(Data(msg), into: &info, cells: 14)
 }
 check(info.bms[0]?.count == 14, "KS two pages")
+do {
+    var frame = msg
+    let start = Date()
+    var sample = info
+    let original = sample.cellDates[0]
+    func receivePage(_ page: UInt8, _ offset: Double) {
+        frame[17] = page
+        _ = king.feed(Data(frame), into: &sample, cells: 14, at: start.addingTimeInterval(offset))
+    }
+    receivePage(3, 0)
+    check(sample.cellDates[0] == original, "KS duplicate tail cannot renew cells")
+    receivePage(2, 1)
+    check(sample.bms[0] == info.bms[0], "KS last complete pack remains visible")
+    receivePage(3, 12)
+    check(sample.cellDates[0] == original && sample.packReception[0]?.issue == .timeout, "KS stale cycle")
+    receivePage(2, 13)
+    receivePage(3, 14)
+    check(sample.cellDates[0] == start.addingTimeInterval(13), "KS complete cycle recovery")
+}
 
 var can = [UInt8](repeating: 0, count: 16 + 52)
 can.replaceSubrange(0..<4, with: [0x13,1,0x55,0x0F])
@@ -1355,7 +1374,7 @@ do {
     }
     payload += [85,85]
     let legacyEvents = [event(0, Data(wire)), event(50, Data(slowWire)),
-        event(70, Data(lampOff.prefix(19)), tx: true), event(80, Data(lampOff.suffix(2)), tx: true), event(125, Data(payload))]
+        event(70, Data(lampOff.prefix(19)), tx: true), event(75, Data(wire)), event(80, Data(lampOff.suffix(2)), tx: true), event(125, Data(payload))]
     let legacy = try inspect(.inMotionV1, legacyEvents, name: "V10F")
     check(legacy.first?.delayMS == 45, "legacy fragmented lamp write")
     var bg = gw
@@ -1433,6 +1452,15 @@ do {
 }
 
 do {
+    for code in [4001,5000,5001,6007,7002,8001] {
+        var f = [UInt8](repeating: 128, count: 87)
+        f[46] = 8; f[59] = 251; f[60] = 1
+        let page = VeteranSettings(Bytes(f), firmware: code, brand: .leaperkim)
+        let supported = [5001,6007,7002].contains(code)
+        check(page != nil && page?.nosfetLowSpeed == nil, "LK flags distinct from NOSFET")
+        check(page?.veteranLowBattery == (supported ? true : nil) &&
+              page?.voltageCorrectionPercent == (supported ? -0.5 : nil), "LK catalogue and revision")
+    }
     for code in [501001,502001,503001,504005] {
         var f = [UInt8](repeating: 128, count: 87)
         f[46] = 8
@@ -1440,16 +1468,16 @@ do {
             VeteranSettings(Bytes(f), firmware: code, brand: .nosfet)!
         }
         let empty = snapshot()
-        check(empty.nosfetLowSpeed == nil && empty.nosfetVoltageCorrectionPercent == nil && empty.chargeLimitV == nil, "NOSFET unavailable settings")
+        check(empty.nosfetLowSpeed == nil && empty.voltageCorrectionPercent == nil && empty.chargeLimitV == nil, "NOSFET unavailable settings")
         f[59] = 251; f[60] = 1
         f[64] = code == 501001 ? 62 : 60
         f[65] = code == 501001 ? 145 : 120
         let full = snapshot()
         check(full.chargeLimitV == (code == 501001 ? 151.2 : 126.0), "model-specific NOSFET charge base")
-        check(full.nosfetVoltageCorrectionPercent == -0.5 && full.nosfetLowSpeed == true, "signed voltage correction and low-speed flag")
+        check(full.voltageCorrectionPercent == -0.5 && full.nosfetLowSpeed == true, "signed voltage correction and low-speed flag")
         f[64] += 1; f[60] = 2; f[59] = 16
         let invalid = snapshot()
-        check(invalid.chargeLimitV == nil && invalid.nosfetVoltageCorrectionPercent == nil && invalid.nosfetLowSpeed == nil, "invalid values suppressed")
+        check(invalid.chargeLimitV == nil && invalid.voltageCorrectionPercent == nil && invalid.nosfetLowSpeed == nil, "invalid values suppressed")
         f[64] = 0; f[65] = 128
         check(snapshot().chargeLimitV == nil, "no inferred base voltage")
     }
@@ -1495,12 +1523,12 @@ do {
     sample.controllerModel = "Xeno"; sample.firmwareCode = 504005
     let s = VeteranSettings(Bytes(page), firmware: 504005, brand: .nosfet)!
     sample.veteranSettings = s
-    check(NosfetControl.beeper.blocked(sample, writes: short, now: s.received) == .channel(28), "Xeno beeper write size")
-    check(NosfetControl.unit.blocked(sample, writes: short, now: s.received) == .channel(23), "Xeno unit write size")
-    for option in NosfetControl.allCases {
+    check(VeteranControl.beeper.blocked(sample, writes: short, now: s.received) == .channel(28), "Xeno beeper write size")
+    check(VeteranControl.unit.blocked(sample, writes: short, now: s.received) == .channel(23), "Xeno unit write size")
+    for option in VeteranControl.allCases {
         check(option.blocked(sample, writes: extended, now: s.received) == nil, "Xeno acknowledged fallback")
         check(option.blocked(sample, writes: short, now: s.received.addingTimeInterval(16)) == .stale, "Xeno old page")
     }
     sample.controllerModel = "Aero"
-    check(NosfetControl.lamp.blocked(sample, writes: short, now: s.received) == .identity, "Xeno wrong family")
+    check(VeteranControl.lamp.blocked(sample, writes: short, now: s.received) == .identity, "Xeno wrong family")
 }

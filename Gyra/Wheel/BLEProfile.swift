@@ -161,7 +161,7 @@ struct BLERecording: Codable {
         var title = ""
         var model: String?
         var firmware: String?
-        var prefix: (time: Int, bytes: [UInt8])?
+        var prefix: (time: Int, bytes: [UInt8], old: InMotionV1Settings)?
         var observations: [SettingObservation] = []
         var lastRX: Int?
         var invalidWrite = false
@@ -173,10 +173,17 @@ struct BLERecording: Codable {
         }
 
         mutating func receive(_ t: Telemetry, decoder: WheelProtocol, time: Int) {
-            prefix = nil
+            let legacy = (decoder as? InMotionV1Protocol)?.settings
+            // A fast telemetry notification can arrive between the two V1 writes.
+            if let part = prefix {
+                let old = part.old
+                if !(0...1000).contains(time - part.time) || t.errorCode != nil ||
+                    legacy?.model != old.model || legacy?.firmware != old.firmware ||
+                    legacy?.headlight != old.headlight || legacy?.leds != old.leds ||
+                    legacy?.volume != old.volume { prefix = nil }
+            }
             lastRX = time
             guard let check else { return }
-            let legacy = (decoder as? InMotionV1Protocol)?.settings
             guard time - sent <= 12000, model == (legacy?.model ?? t.controllerModel),
                   firmware == (legacy?.firmware ?? t.firmwareVersion), t.errorCode == nil else {
                 finish()
@@ -188,12 +195,15 @@ struct BLERecording: Codable {
         mutating func write(_ raw: [UInt8], sample t: Telemetry, decoder: WheelProtocol, time: Int) {
             guard let lastRX, time - lastRX <= 15000, !raw.isEmpty, t.errorCode == nil else { return }
             var b = raw
-            if decoder is InMotionV1Protocol {
+            if let legacy = decoder as? InMotionV1Protocol {
                 if let partial = prefix, time - partial.time <= 1000, raw == [85,85] {
                     b = partial.bytes + raw
                 }
                 prefix = nil
-                if b.count == 19 && b.starts(with: [170,170]) { prefix = (time, b); return }
+                if b.count == 19, b.starts(with: [170,170]), let old = legacy.settings {
+                    prefix = (time, b, old)
+                    return
+                }
             }
             guard b.count <= 32 else { return }
             let packet = Data(b)
@@ -355,15 +365,18 @@ struct BLERecording: Codable {
                 decoder = selected?.decoder(name: name)
             }
             guard let decoder else { pending = Array(pending.suffix(260)); continue }
-            if let ks = decoder as? KingsongProtocol {
+            if selected == .kingsong || selected == .gotway { t.expirePacks(at: time) }
+            if let bg = decoder as? GotwayProtocol {
+                bg.recordedPackTime = time
+                _ = bg.feed(Data(pending), into: &t, cells: cells)
+                bg.recordedPackTime = nil
+            } else if let ks = decoder as? KingsongProtocol {
                 _ = ks.feed(Data(pending), into: &t, cells: cells, at: time)
             } else {
                 if let veteran = decoder as? VeteranProtocol {
                     audit.family = selected
-                    if selected == .nosfet {
-                        t.expirePacks(at: time)
-                        veteran.recordedPackTime = time
-                    }
+                    t.expirePacks(at: time)
+                    veteran.recordedPackTime = time
                     veteran.onRecordedPage = { audit.page($0, time: frame.t) }
                     _ = veteran.feed(Data(pending), into: &t, cells: cells)
                     veteran.onRecordedPage = nil
@@ -376,7 +389,9 @@ struct BLERecording: Codable {
             pending.removeAll()
         }
         guard let decoder else { throw Failure.unknown }
-        if selected == .nosfet { t.expirePacks(at: Date(timeIntervalSinceReferenceDate: Double(last) / 1000)) }
+        if selected == .nosfet || selected == .veteran || selected == .kingsong || selected == .gotway {
+            t.expirePacks(at: Date(timeIntervalSinceReferenceDate: Double(last) / 1000))
+        }
         let v2 = decoder as? InMotionV2Protocol
         let usable = !audit.excluded && decoder.stats.rejected == 0 && decoder.stats.checksumErrors == 0
         settings.finish()

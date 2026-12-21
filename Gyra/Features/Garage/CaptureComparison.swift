@@ -61,7 +61,8 @@ struct ControllerReadings {
             if let level = s.beeper { rows.append(("Volume des bips", "\(level) %")) }
             if let level = s.brightness { rows.append(("Rétroéclairage", "\(level) %")) }
             if let low = s.nosfetLowSpeed { rows.append(("Mode basse vitesse", low ? "Actif" : "Inactif")) }
-            if let correction = s.nosfetVoltageCorrectionPercent {
+            if let low = s.veteranLowBattery { rows.append(("Mode batterie faible", low ? "Actif" : "Inactif")) }
+            if let correction = s.voltageCorrectionPercent {
                 rows.append(("Correction de tension", nf(correction, 1) + " %"))
             }
             if let active = s.highSpeedMode { rows.append(("Mode haute vitesse", active ? "Actif" : "Inactif")) }

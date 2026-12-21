@@ -219,13 +219,27 @@ final class WheelManager: NSObject {
     private var lightingQueuedAt = Date.distantPast
     private var lightingSentAt: Date?
     private var lastLightingWrite = Date.distantPast
-    var showsV2Controls: Bool {
-        state == .connected && profile == .inMotionV2 && telemetry.lightOn != nil &&
-        (proto as? InMotionV2Protocol)?.receivedLightingStatus == true && writeChar?.uuid == BLEIDs.nusWrite
+    var v2ModelName: String? {
+        guard let decoder = proto as? InMotionV2Protocol else { return nil }
+        return decoder.isP6 ? "P6" : decoder.vModel
     }
+    var v2BlockReason: String? {
+        guard state == .connected, profile == .inMotionV2, hasSample,
+              let decoder = proto as? InMotionV2Protocol else { return "En attente de télémétrie InMotion." }
+        guard v2ModelName != nil else { return "Commandes non validées pour ce modèle InMotion." }
+        guard let c = writeChar, c.uuid == BLEIDs.nusWrite,
+              c.properties.contains(.write) || c.properties.contains(.writeWithoutResponse)
+        else { return "Canal Bluetooth d’écriture InMotion indisponible." }
+        guard telemetry.lightOn != nil, decoder.receivedLightingStatus else {
+            return "En attente de l’état du phare transmis par la roue."
+        }
+        return nil
+    }
+    var showsV2Controls: Bool { v2BlockReason == nil }
     private var legacyPartial: Data?
     var legacyWriteLimit: Int {
-        guard profile == .inMotionV1, let p = peripheral, let c = writeChar, c.uuid == BLEIDs.inmoWrite else { return 0 }
+        guard profile == .inMotionV1, let p = peripheral, let c = writeChar, c.uuid == BLEIDs.inmoWrite,
+              c.properties.contains(.write) || c.properties.contains(.writeWithoutResponse) else { return 0 }
         let type: CBCharacteristicWriteType = c.properties.contains(.writeWithoutResponse) ? .withoutResponse : .withResponse
         return p.maximumWriteValueLength(for: type)
     }

@@ -640,6 +640,35 @@ struct RideHeadlight: View {
     }
 }
 
+private struct BegodeReadings: View {
+    let page: BegodeSettings?
+    let canSwitch: Bool
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Label("Begode · Lecture seule", systemImage: "gauge").font(.headline)
+            if let page {
+                LabeledContent("Type de contrôleur", value: String(page.deviceType))
+                if let level = page.tiltLevel { LabeledContent("Mode pédales", value: String(level)) }
+                if let mode = page.ambientMode { LabeledContent("Mode LED", value: String(mode)) }
+                if let speed = page.tiltbackSpeed { LabeledContent("Relèvement des pédales", value: "\(speed) km/h") }
+                if !canSwitch {
+                    Text(reason(page)).font(.caption).foregroundStyle(Theme.warn)
+                }
+            } else {
+                Text("En attente des réglages transmis par la roue.").font(.caption)
+            }
+        }.padding(16).pane()
+    }
+
+    private func reason(_ page: BegodeSettings) -> String {
+        if page.deviceType == 205 { return "Commande du phare non validée pour ce contrôleur." }
+        guard let mode = page.lightMode, mode <= 2 else { return "État du phare non reconnu." }
+        if Date().timeIntervalSince(page.received) > 3 { return "Derniers réglages reçus. En attente d’un état récent du phare." }
+        return "Commande du phare indisponible sur cette connexion."
+    }
+}
+
 private struct WheelSettingsPanel: View {
     @Environment(AppState.self) private var app
     let id: UUID
@@ -650,7 +679,7 @@ private struct WheelSettingsPanel: View {
 
     var body: some View {
         let w = app.wheel
-        let name = w.legacySettings?.model ?? w.telemetry.controllerModel ?? (w.showsV2Controls ? "P6" : (w.profile == .gotway ? "Begode" : "Roue"))
+        let name = w.legacySettings?.model ?? w.telemetry.controllerModel ?? w.v2ModelName ?? (w.profile == .gotway ? "Begode" : "Roue")
         VStack(alignment: .leading, spacing: 12) {
             HStack {
                 Label(name, systemImage: "slider.horizontal.3").font(.headline)
@@ -906,11 +935,11 @@ private struct NosfetAngleGuide: View {
     }
 }
 
-private struct NosfetUnavailableControls: View {
+private struct VeteranUnavailableControls: View {
     let t: Telemetry
     let writes: VeteranWriteOptions
 
-    private func reason(_ block: NosfetControl.Block) -> String {
+    private func reason(_ block: VeteranControl.Block) -> String {
         switch block {
         case .identity: return "Identification en cours"
         case .stale: return "En attente des réglages"
@@ -923,7 +952,7 @@ private struct NosfetUnavailableControls: View {
     var body: some View {
         let now = Date()
         VStack(alignment: .leading, spacing: 8) {
-            ForEach(NosfetControl.allCases, id: \.self) { control in
+            ForEach(VeteranControl.allCases, id: \.self) { control in
                 if let block = control.blocked(t, writes: writes, now: now) {
                     VStack(alignment: .leading, spacing: 3) {
                         Label(control.rawValue, systemImage: "lock.fill").font(.subheadline)
@@ -945,8 +974,8 @@ private struct VeteranReadings: View {
         }
         VStack(alignment: .leading, spacing: 8) {
             Divider()
-            if app.wheel.profile == .nosfet && t.speed == 0 {
-                NosfetUnavailableControls(t: t, writes: app.wheel.veteranWrites)
+            if (app.wheel.profile == .nosfet || app.wheel.profile == .veteran) && t.speed == 0 {
+                VeteranUnavailableControls(t: t, writes: app.wheel.veteranWrites)
             }
             Label("Mesures · lecture seule", systemImage: "lock.fill").font(.subheadline.bold())
             LabeledContent("Inclinaison", value: angle.map { nf($0, 2) + "°" } ?? "En attente")
@@ -960,6 +989,14 @@ private struct VeteranReadings: View {
             if let mode = t.pedals { LabeledContent("Dureté", value: L("ped.\(mode.rawValue)")) }
             if let s = t.veteranSettings, (0...15).contains(Date().timeIntervalSince(s.received)) {
                 if s.continuousHardness == nil, let level = s.sensitivity { LabeledContent("Sensibilité", value: "\(level) %") }
+                if app.wheel.profile == .veteran {
+                    if let low = s.veteranLowBattery { LabeledContent("Mode batterie faible", value: low ? "Actif" : "Inactif") }
+                    if let high = s.highSpeedMode { LabeledContent("Haute vitesse", value: high ? "Activée" : "Désactivée") }
+                    if let mode = s.transport { LabeledContent("Transport", value: mode ? "Activé" : "Désactivé") }
+                    if let correction = s.voltageCorrectionPercent {
+                        LabeledContent("Correction de tension", value: nf(correction, 1) + " %")
+                    }
+                }
                 if let speed = s.stopSpeedKmh { LabeledContent("Seuil de vitesse", value: "\(speed) km/h") }
                 if app.wheel.profile != .nosfet, let volts = s.chargeLimitV { LabeledContent("Limite de charge", value: nf(volts, 1) + " V") }
                 if let alarm = s.brakeAlarmPercent { LabeledContent("Alarme de surtension au freinage", value: "\(alarm) %") }
@@ -1000,7 +1037,7 @@ private struct NosfetDetails: View {
         DisclosureGroup("Batterie et alimentation") {
             VStack(spacing: 8) {
                 LabeledContent("Tension mesurée", value: nf(t.voltage, 2) + " V")
-                if let correction = settings?.nosfetVoltageCorrectionPercent {
+                if let correction = settings?.voltageCorrectionPercent {
                     LabeledContent("Correction du contrôleur", value: nf(correction, 1) + " %")
                 }
                 if let volts = settings?.chargeLimitV {
@@ -1077,8 +1114,7 @@ private struct VeteranPanel: View {
                 }
                 if let mode = s.display { LabeledContent("Unité de l’écran", value: mode == 0 ? "km/h" : "mph") }
                 if let level = s.beeper, w.veteranWriteLimit < 28 { LabeledContent("Volume des bips", value: "\(level) %") }
-                if w.profile != .nosfet && s.beeper != nil && w.veteranWriteLimit < 28 { Text("La commande des bips nécessite 28 octets.").font(.caption) }
-                if w.profile != .nosfet && w.veteranWriteLimit < 23 { Text("La commande des unités nécessite 23 octets.").font(.caption) }
+                if let level = s.brightness, w.veteranWriteLimit < 20 { LabeledContent("Rétroéclairage", value: String(level) + " %") }
             }.font(.footnote).padding(.top, 8)
         }.font(.subheadline)
     }
@@ -1265,9 +1301,14 @@ struct WheelSetup: View {
                                 .buttonStyle(.bordered).disabled(!app.wheel.hasSample)
                             Text("Lecture seule • Bridage non appliqué par Gyra").font(.caption).foregroundStyle(Theme.warn)
                         }.padding(16).pane()
-                    } else {
+                    } else if w.profile == .inMotionV2 {
+                        Label(w.v2BlockReason ?? "Lecture en cours", systemImage: "lock.fill").font(.caption).padding().pane()
+                    } else if w.profile != .gotway {
                         Text("Lecture seule • Bridage non appliqué par Gyra").font(.caption.bold()).foregroundStyle(Theme.warn)
                     }
+                if w.profile == .gotway {
+                    BegodeReadings(page: w.telemetry.begodeSettings, canSwitch: w.showsBegodeControls)
+                }
                 if w.telemetry.speed == 0 {
                     SessionSettingsReport().id(w.connectionID)
                     RideThresholds()

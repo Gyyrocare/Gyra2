@@ -67,7 +67,7 @@ struct VeteranWriteOptions {
     }
 }
 
-enum NosfetControl: String, CaseIterable {
+enum VeteranControl: String, CaseIterable {
     case lamp = "Phare"
     case brightness = "Rétroéclairage"
     case unit = "Unité de l’écran"
@@ -85,7 +85,9 @@ enum NosfetControl: String, CaseIterable {
     enum Block: Equatable { case identity, stale, unavailable, channel(Int) }
 
     func blocked(_ t: Telemetry, writes: VeteranWriteOptions, now: Date) -> Block? {
-        guard t.nosfetSeries != nil else { return .identity }
+        guard let code = t.firmwareCode, let identity = VeteranProtocol.identity(code),
+              identity.model == t.controllerModel,
+              t.nosfetSeries != nil || (3...10).contains(code / 1000) else { return .identity }
         guard let s = t.veteranSettings, s.firmware == t.firmwareCode,
               (0...15).contains(now.timeIntervalSince(s.received)) else { return .stale }
         let known: Bool
@@ -169,7 +171,8 @@ struct VeteranSettings: Equatable {
     let stopSpeedKmh: Int?
     let chargeLimitV: Double?
     let nosfetLowSpeed: Bool?
-    let nosfetVoltageCorrectionPercent: Double?
+    let veteranLowBattery: Bool?
+    let voltageCorrectionPercent: Double?
     let brakeAlarmPercent: Int?
 
     init?(_ f: Bytes, firmware: Int, brand: WheelBrand) {
@@ -195,8 +198,10 @@ struct VeteranSettings: Equatable {
         // Do not infer a base voltage when the controller returns 0x80.
         let nf = brand == .nosfet && firmware % 100 != 0
         nosfetLowSpeed = nf && f[60] <= 1 ? f[60] == 1 : nil
+        let knownLK = lk && [50, 60, 70].contains(firmware / 100) && firmware % 100 != 0
+        veteranLowBattery = knownLK && f[60] <= 1 ? f[60] == 1 : nil
         let trim = Int(Int8(bitPattern: f[59]))
-        nosfetVoltageCorrectionPercent = nf && (-15...15).contains(trim) ? Double(trim) / 10 : nil
+        voltageCorrectionPercent = (nf || knownLK) && (-15...15).contains(trim) ? Double(trim) / 10 : nil
         // NOSFET reports a whole-volt base and a decivolt offset. Use only
         // the reported base. This display value never alters the battery profile.
         if (lk || nf), f[64] <= 120, f[65] != 128, f[65] > 0,
@@ -531,6 +536,56 @@ final class VeteranProtocol: WheelProtocol {
 
 // MARK: - Begode / Gotway / Extreme Bull
 
+/// Collect consecutive cell pages independently for each pack. Incomplete
+/// cycles never replace complete readings or refresh their timestamp.
+private struct CellPageBuffer {
+    private struct Cycle {
+        let start: Date
+        let count: Int
+        var voltages: [Double] = []
+    }
+    private var pending: [Int: Cycle] = [:]
+
+    mutating func accept(pack: Int, base: Int, count: Int, mv: [Int],
+                         time: Date, into t: inout Telemetry) {
+        if base == 0 {
+            pending[pack] = Cycle(start: time, count: count)
+            t.packReception[pack] = PackReception(started: time, received: 0, expected: count)
+        }
+        guard var cycle = pending.removeValue(forKey: pack) else {
+            if t.bms[pack] == nil && t.packReception[pack] == nil {
+                t.packReception[pack] = PackReception(started: time, received: 0, expected: count, issue: .missingPage)
+            }
+            return
+        }
+        guard cycle.count == count, cycle.voltages.count == base else {
+            t.packReception[pack]?.issue = .missingPage
+            return
+        }
+        guard (0...10).contains(time.timeIntervalSince(cycle.start)) else {
+            t.packReception[pack]?.issue = .timeout
+            return
+        }
+        for value in mv {
+            guard (2001...4499).contains(value) else {
+                t.packReception[pack]?.issue = .invalidCell(cycle.voltages.count + 1)
+                return
+            }
+            cycle.voltages.append(Double(value) / 1000)
+        }
+        guard cycle.voltages.count == count else {
+            pending[pack] = cycle
+            t.packReception[pack] = PackReception(started: cycle.start, received: cycle.voltages.count, expected: count)
+            return
+        }
+        t.packReception[pack] = nil
+        t.bms[pack] = cycle.voltages
+        t.cellDates[pack] = cycle.start
+        t.cellVoltages = t.bms.keys.sorted().flatMap { t.bms[$0] ?? [] }
+        t.cellPacks = t.bms.count
+    }
+}
+
 struct BegodeSettings: Equatable {
     let received = Date()
     let deviceType: Int
@@ -561,8 +616,8 @@ struct BegodeSettings: Equatable {
 
 final class GotwayProtocol: WheelProtocol {
     private(set) var stats = DecoderStats()
-    private var pages = Array(repeating: [Double](), count: 4)
-    private var pageStart = [Date?](repeating: nil, count: 4)
+    private var packPages = CellPageBuffer()
+    var recordedPackTime: Date?
     private var lastElectrical: Date?
     let brand = WheelBrand.gotway
     let reportsLimit = true
@@ -606,25 +661,10 @@ final class GotwayProtocol: WheelProtocol {
                 let pack = Int(f[18]) - (f[18] < 4 ? 2 : 3)
                 let base = Int(f[19]) * 8
                 guard (8...60).contains(cells), base < cells else { stats.rejected += 1; continue }
-                if base == 0 {
-                    pages[pack] = Array(repeating: 0, count: cells)
-                    pageStart[pack] = .now
-                }
-                guard let start = pageStart[pack], (0...15).contains(Date().timeIntervalSince(start)),
-                      pages[pack].count == cells else { stats.rejected += 1; continue }
-                for k in 0..<min(8, cells - base) {
-                    let mv = f.u16be(2 + 2 * k)
-                    pages[pack][base + k] = (2001...4499).contains(mv) ? Double(mv) / 1000 : 0
-                }
+                let values = (0..<min(8, cells - base)).map { f.u16be(2 + 2 * $0) }
+                packPages.accept(pack: pack, base: base, count: cells, mv: values,
+                                 time: recordedPackTime ?? Date(), into: &t)
                 stats.decoded += 1
-                // Keep the last complete snapshot until it expires. Never refresh
-                // its date with a partial page or a duplicate trailing fragment.
-                guard !pages[pack].contains(0) else { continue }
-                t.bms[pack] = pages[pack]
-                pageStart[pack] = nil
-                t.cellDates[pack] = start
-                t.cellVoltages = t.bms.keys.sorted().flatMap { t.bms[$0] ?? [] }
-                t.cellPacks = t.bms.count
                 updated = true
             case 7:
                 t.current = Double(f.s16be(2)) / 100
@@ -674,7 +714,7 @@ final class KingsongProtocol: WheelProtocol {
     let brand = WheelBrand.kingsong
     let reportsLimit = true
     private var buf: [UInt8] = []
-    private var packPages: [[Double]] = [[], []]
+    private var packPages = CellPageBuffer()
     private var validSamples = 0
     private var askedName = false
     private var requestedDetails = false
@@ -857,6 +897,19 @@ final class KingsongProtocol: WheelProtocol {
                 let model = "KS-" + String(parts[1])
                 let known = Self.supported.contains(model) && code > 0 && f[18] == 0x5A && f[19] == 0x5A
                 let version = String(format: "%d.%02d", code / 100, code % 100)
+                if let old = t.controllerModel, old != model || version != t.firmwareVersion {
+                    packPages = CellPageBuffer()
+                    t.bms.removeAll()
+                    t.packReception.removeAll()
+                    t.cellDates.removeAll()
+                    t.cellVoltages.removeAll()
+                    t.cellPacks = 0
+                    t.packInfoDates.removeAll()
+                    t.packStatus.removeAll()
+                    t.packCycles.removeAll()
+                    t.temperatureDates.removeAll()
+                    t.packTemperatures.removeAll()
+                }
                 if !known || model != t.controllerModel || version != t.firmwareVersion {
                     outputReceived = nil
                     t.pwmReceived = false
@@ -905,16 +958,8 @@ final class KingsongProtocol: WheelProtocol {
                 case 2...6:
                     let base = (page - 2) * 7
                     guard (8...35).contains(cells), base < cells else { continue }
-                    if page == 2 { packPages[pack] = Array(repeating: 0, count: cells) }
-                    guard packPages[pack].count == cells else { continue }
-                    for i in 0..<min(7, cells - base) {
-                        let mv = f.u16le(2 + i * 2)
-                        packPages[pack][base + i] = (2001...4499).contains(mv) ? Double(mv) / 1000 : 0
-                    }
-                    t.bms[pack] = packPages[pack].contains(0) ? nil : packPages[pack]
-                    t.cellDates[pack] = t.bms[pack] == nil ? nil : Date()
-                    t.cellVoltages = t.bms.keys.sorted().flatMap { t.bms[$0] ?? [] }
-                    t.cellPacks = t.bms.count
+                    let values = (0..<min(7, cells - base)).map { f.u16le(2 + 2 * $0) }
+                    packPages.accept(pack: pack, base: base, count: cells, mv: values, time: now, into: &t)
                 default: continue
                 }
                 stats.decoded += 1
