@@ -36,3 +36,9 @@ Les recharges, le guidage et les vibrations ont été laissés de côté à la d
 - Le phare en mode automatique propose deux boutons explicites pour passer en manuel. Réutilisation de la commande existante avec conservation du réglage vocal et contrôle de fraîcheur. Le retour en automatique reste dans les réglages.
 - Le BMS conserve les numéros physiques des sondes malgré les mesures absentes. Conversion thermique recoupée avec les deux tableaux de l’application KingSong fournie (nc.java). Les écarts de tension et de charge nécessitent des mesures espacées de dix secondes au maximum.
 - Vérification indépendante Python sur la capture synthétique S22 (0,20 V et 10 points) et les 64 combinaisons de présence des six sondes. Analyse syntaxique réussie sur six fichiers Swift. Tests Swift ajoutés mais non exécutés. Aucun essai Bluetooth physique ni publication.
+
+## InMotion
+
+- Détection commune pour le scan et le choix de la disposition des trames. Le séparateur de V12-S ne doit pas faire sélectionner la V12 classique. La V13 Pro conserve la télémétrie de la famille V13 sans hériter des commandes V13.
+- Modèles comparés aux noms des ressources de l’archive InMotion Pro. La logique Flutter compilée ne permet pas de confirmer tous les formats de commande dans le Java fourni. Voir docs/INMOTION.md.
+- Vérification indépendante en Python des motifs de noms extraits du Swift sur 528 variantes de 33 noms et 7 collisions. Syntaxe des cinq fichiers Swift vérifiée. Tests Swift enrichis, non exécutés. Aucun essai physique supplémentaire.

@@ -849,9 +849,14 @@ private struct InMotionPanel: View {
             VStack(alignment: .leading, spacing: 8) {
                 if let s = legacy {
                     LabeledContent("Firmware", value: s.firmware)
+                    if let level = s.pedalSensitivity { LabeledContent("Sensibilité des pédales", value: "\(level) %") }
+                    if let mode = s.ridingMode { LabeledContent("Mode de conduite reçu", value: String(mode)) }
                     LabeledContent("Inclinaison", value: nf(s.pedalAngle, 2) + "°")
                     LabeledContent("Tilt-back", value: nf(s.tiltback, 2) + " km/h")
                     if let handle = s.handleButton { LabeledContent("Poignée", value: handle ? "Active" : "Inactive") }
+                } else if let s = p6, !fresh {
+                    LabeledContent("Dernière lecture") { Text(s.received, style: .time) }
+                    Text("Actualise les réglages pour afficher les valeurs de la P6.")
                 } else if let s = p6 {
                     LabeledContent("Inclinaison", value: nf(s.pedalAngle, 2) + "°")
                     LabeledContent("Alarme", value: nf(s.alarm, 2) + " km/h")
@@ -1340,14 +1345,35 @@ struct WheelSetup: View {
                         }.padding(16).pane()
                     } else if app.wheel.profile == .inMotionV1 {
                         VStack(alignment: .leading, spacing: 8) {
-                            Label("Phare InMotion", systemImage: "headlight.high.beam.fill").font(.headline)
+                            Label("InMotion · lecture seule", systemImage: "lock.fill").font(.headline)
+                            if let model = WheelCatalog.inMotionModel(w.connectedName ?? "") {
+                                LabeledContent("Modèle Bluetooth", value: model)
+                            }
+                            if let status = w.legacySettings, (0...15).contains(Date().timeIntervalSince(status.received)) {
+                                LabeledContent("Firmware", value: status.firmware)
+                                LabeledContent("Phare", value: status.headlight ? "Allumé" : "Éteint")
+                                if status.model != nil {
+                                    LabeledContent("Inclinaison des pédales", value: nf(status.pedalAngle, 2) + "°")
+                                    LabeledContent("Relèvement des pédales", value: nf(status.tiltback, 2) + " km/h")
+                                }
+                            }
                             Text(app.wheel.legacyBlockReason ?? "Lecture en cours").font(.caption)
                             Button("Relire l’état du phare") { app.wheel.refreshLegacyStatus() }
                                 .buttonStyle(.bordered).disabled(!app.wheel.hasSample)
                             Text("Lecture seule • Bridage non appliqué par Gyra").font(.caption).foregroundStyle(Theme.warn)
                         }.padding(16).pane()
                     } else if w.profile == .inMotionV2 {
-                        Label(w.v2BlockReason ?? "Lecture en cours", systemImage: "lock.fill").font(.caption).padding().pane()
+                        VStack(alignment: .leading, spacing: 8) {
+                            Label("InMotion · lecture seule", systemImage: "lock.fill").font(.headline)
+                            if let model = WheelCatalog.inMotionModel(w.connectedName ?? "") {
+                                LabeledContent("Modèle Bluetooth", value: model)
+                            }
+                            LabeledContent("Tension", value: nf(w.telemetry.voltage, 2) + " V")
+                            LabeledContent("Courant", value: nf(w.telemetry.current, 2) + " A")
+                            LabeledContent("PWM", value: nf(w.telemetry.pwm, 1) + " %")
+                            LabeledContent("Température", value: nf(w.telemetry.temperature, 1) + " °C")
+                            Text(w.v2BlockReason ?? "Lecture en cours").font(.caption)
+                        }.padding(16).pane()
                     } else if w.profile != .gotway {
                         Text("Lecture seule • Bridage non appliqué par Gyra").font(.caption.bold()).foregroundStyle(Theme.warn)
                     }

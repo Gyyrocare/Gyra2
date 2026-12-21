@@ -49,7 +49,7 @@ final class InMotionV1Protocol: WheelProtocol {
     private var hasValues = false
     private(set) var settings: InMotionV1Settings?
 
-    init(model: String) { speedFactor = model.uppercased().hasPrefix("R1") ? 1000 : 3812 }
+    init(model: String) { speedFactor = WheelCatalog.inMotionModel(model) == "R1" ? 1000 : 3812 }
 
     private func le32(_ b: [UInt8], _ i: Int) -> UInt32 {
         UInt32(b[i]) | UInt32(b[i + 1]) << 8 | UInt32(b[i + 2]) << 16 | UInt32(b[i + 3]) << 24

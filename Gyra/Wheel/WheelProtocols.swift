@@ -1334,27 +1334,30 @@ final class InMotionV2Protocol: WheelProtocol {
         let temperature: Int
 
         static func select(_ model: String) -> Layout? {
-            let name = model.uppercased().replacingOccurrences(of: "INMOTION", with: "")
-                .trimmingCharacters(in: .whitespacesAndNewlines.union(.init(charactersIn: "-_")))
-            if name.hasPrefix("V11Y") || name.hasPrefix("V12S") || name.hasPrefix("V13") || name.hasPrefix("P6") {
+            guard let name = WheelCatalog.inMotionModel(model) else { return nil }
+            switch name {
+            case "V11Y", "V12S", "V13", "V13 Pro", "P6":
                 return Layout(minimum: 87, speed: 9, pwm: 15, temperature: 59)
+            case "V14": return Layout(minimum: 88, speed: 9, pwm: 15, temperature: 59)
+            case "V12", "V12 HT", "V12 HS", "V12 Pro", "V6":
+                return Layout(minimum: 67, speed: 5, pwm: 9, temperature: 41)
+            case "V11": return Layout(minimum: 69, speed: 5, pwm: 9, temperature: 43)
+            case "X1", "V9": return Layout(minimum: 67, speed: 9, pwm: 15, temperature: 59)
+            default: return nil
             }
-            if name.hasPrefix("V14") { return Layout(minimum: 88, speed: 9, pwm: 15, temperature: 59) }
-            if name.hasPrefix("V12") || name.hasPrefix("V6") { return Layout(minimum: 67, speed: 5, pwm: 9, temperature: 41) }
-            if name.hasPrefix("V11") { return Layout(minimum: 69, speed: 5, pwm: 9, temperature: 43) }
-            if name.hasPrefix("X1") || name.hasPrefix("V9") { return Layout(minimum: 67, speed: 9, pwm: 15, temperature: 59) }
-            return nil
         }
     }
     let layout: Layout?
     init(model: String) {
         isP6 = WheelManualAction.matches(model)
         let normalized = model.uppercased().trimmingCharacters(in: .whitespacesAndNewlines)
+        let detected = WheelCatalog.inMotionModel(model)
         vModel = ["V11Y", "V13", "V14"].first { candidate in
+            detected == candidate &&
             normalized.range(of: "^(INMOTION[ _-]*)?" + candidate + "($|[ _-][A-Z0-9_-]+$)", options: .regularExpression) != nil
         }
         layout = Layout.select(model)
-        reportsLimit = !model.uppercased().contains("P6")
+        reportsLimit = !isP6
     }
 
     private enum Cmd: UInt8 { case mainInfo = 0x02, realTime = 0x04, settings = 0x20, control = 0x60 }

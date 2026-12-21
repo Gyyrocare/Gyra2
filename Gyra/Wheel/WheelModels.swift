@@ -440,11 +440,25 @@ enum WheelCatalog {
     static let begodePacks = [10, 16, 20, 24, 32, 36, 40, 50, 60]
     static let packs = [10, 13, 16, 20, 24, 30, 32, 36, 37, 40, 42, 50, 56, 60]
 
-    /// Anciennes InMotion (V5, V8, V10, L6, L8, R1, Glide) : protocole « V1 ».
+    // BLE labels are hints. They never substitute for a V1 controller identity.
+    static func inMotionModel(_ name: String) -> String? {
+        let n = name.uppercased().trimmingCharacters(in: .whitespacesAndNewlines)
+            .replacingOccurrences(of: #"^IN[ _-]*MOTION[ _-]*"#, with: "", options: .regularExpression)
+        let pattern = #"^(V12[ _-]*(PRO|HT|HS|S)|V13[ _-]*PRO|V11[ _-]*Y|V10[ _-]*(SF|FT|S|F|T)|V8[ _-]*(N|F|S)|V5F|E20L|E20|V10|V11|V12|V13|V14|V3|V5|V6|V8|V9|X1|P6|L6|L8|R1|GLIDE)(?=$|[ _-])"#
+        guard let range = n.range(of: pattern, options: .regularExpression) else { return nil }
+        let key = n[range].filter { $0.isLetter || $0.isNumber }
+        switch key {
+        case "V12PRO": return "V12 Pro"
+        case "V13PRO": return "V13 Pro"
+        case "V12HT": return "V12 HT"
+        case "V12HS": return "V12 HS"
+        default: return String(key)
+        }
+    }
+
     static func isInMotionV1(name: String) -> Bool {
-        let n = name.uppercased().replacingOccurrences(of: "INMOTION ", with: "")
-        if n.range(of: "^V1[1-4]", options: .regularExpression) != nil { return false }     // V11 à V14 : V2
-        return ["V3", "V5", "V8", "V10", "L6", "L8", "R1", "GLIDE"].contains { n.hasPrefix($0) }
+        guard let model = inMotionModel(name) else { return false }
+        return ["V3", "V5", "V8", "V10", "L6", "L8", "R1", "GLIDE"].contains { model.hasPrefix($0) }
     }
 
     static func guess(name: String) -> (brand: WheelBrand?, model: String) {
@@ -453,8 +467,8 @@ enum WheelCatalog {
         if n.hasPrefix("KS-") || n.hasPrefix("KSN") { return (.kingsong, String(name.dropFirst(3))) }
         // Nosfet (Apex, Aero, Aeon…) : nom Bluetooth « NF… ». Même protocole que Leaperkim, mais c’est une Nosfet.
         if n.hasPrefix("NF") || n.contains("NOSFET") { return (.nosfet, name) }
-        if n.hasPrefix("V6") || n.hasPrefix("V3") || n.hasPrefix("V1") || n.hasPrefix("V5") || n.hasPrefix("V8") || n.hasPrefix("L6") || n.hasPrefix("L8") || n.hasPrefix("R1")
-            || n.hasPrefix("GLIDE") || n.hasPrefix("P6") || n.hasPrefix("V9") || n.contains("INMOTION") { return (.inmotion, name) }
+        if let model = inMotionModel(name) { return (.inmotion, model) }
+        if n.contains("INMOTION") { return (.inmotion, name) }
         if n.contains("VESC") || n.contains("FLOAT") || n.hasPrefix("ADV") || n.hasPrefix("XR-V") { return (.vesc, name) }
         if n.contains("LYNX") || n.contains("SHERMAN") || n.contains("PATTON") || n.contains("ABRAMS") || n.contains("ORYX") || n.contains("LK") { return (.leaperkim, name) }
         if n.hasPrefix("GOTWAY") || n.hasPrefix("GW") || n.contains("BEGODE") || n.contains("MASTER") || n.contains("EXTREME") { return (.gotway, name) }

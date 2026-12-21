@@ -229,7 +229,20 @@ var motion = Telemetry()
 check(v1.feed(Data(wire), into: &motion, cells: 20), "InMotion extended")
 check(abs(motion.speed - 3.6) < 0.0001 && motion.current == -1 && motion.tripDistance == 1 && motion.totalDistance == 2, "InMotion V1 units")
 check(InMotionV2Protocol(model: "?").pollFrames().isEmpty, "no unknown polling")
-for modelName in ["V11","V11Y","V12","V12S","V13","V14","P6","V9","X1","V6"] {
+for name in ["E20", "E20L", "V3", "V5", "V5F", "V8", "V8N", "V8F", "V8S", "V10", "V10F", "V10S", "V10SF", "V10T", "V10FT", "L6", "L8", "R1", "Glide"] {
+    let label = "InMotion_" + name + "-1234"
+    check(WheelCatalog.guess(name: label).brand == .inmotion, "IM brand " + name)
+    check(WheelCatalog.isInMotionV1(name: label) == !name.hasPrefix("E20"), "V1 family " + name)
+    check(InMotionV2Protocol(model: label).pollFrames().isEmpty, "no speculative V2 read " + name)
+}
+for name in ["P60", "V130", "V110", "V120", "X10", "V90", "V140"] {
+    check(InMotionV2Protocol(model: name).layout == nil, "reject prefix collision " + name)
+}
+check(WheelCatalog.guess(name: "X1-1234").brand == .inmotion, "X1 discovery")
+check(InMotionV2Protocol(model: "InMotion_V12-S-1234").layout?.speed == 9, "V12 S layout")
+check(InMotionV2Protocol(model: "V12_HT-1234").layout?.speed == 5, "V12 HT layout")
+check(InMotionV2Protocol(model: "V13 Pro").vModel == nil, "V13 Pro has independent controls")
+for modelName in ["V11","V11Y","V12","V12S","V12 HT","V12 HS","V12 Pro","V13","V13 Pro","V14","P6","V9","X1","V6"] {
     let source = InMotionV2Protocol(model: modelName)
     let layout = source.layout!
     var block = [UInt8](repeating: 0, count: layout.minimum)
