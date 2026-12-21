@@ -177,7 +177,7 @@ final class VeteranProtocol: WheelProtocol {
     /// Tensions des cellules par BMS (pack A, pack B), reçues par pages de 15.
     // Never expose the temporary buffer to the UI, history or imbalance alerts.
     private struct PackCycle {
-        let start = Date()
+        let start: Date
         var next = 1
         var cells: [Double]
     }
@@ -278,7 +278,7 @@ final class VeteranProtocol: WheelProtocol {
             let n = Self.identity(t.firmwareCode ?? 0)?.cells ?? Int(f[52])
             cycles[pack] = nil
             guard (8...42).contains(n) else { return }
-            cycles[pack] = PackCycle(cells: Array(repeating: 0, count: n))
+            cycles[pack] = PackCycle(start: now, cells: Array(repeating: 0, count: n))
         }
         // Consume once. A duplicate tail, an extra page on 30S or a broken
         // sequence must never refresh the age of a previous measurement.
