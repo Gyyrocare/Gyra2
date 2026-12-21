@@ -1046,7 +1046,15 @@ do {
         seal(&frame)
         check(decoder.feed(Data(frame), into: &sample, cells: 30), "Xeno page")
     }
-    receive(1,3592); receive(5,3658); receive(2,3663); receive(6,3667)
+    receive(2,3663)
+    check(sample.packReception[0]?.issue == .missingPage && sample.bms.isEmpty, "Xeno orphan page")
+    receive(1,3592); receive(5,3658)
+    check(sample.packReception[0]?.received == 15 && sample.packReception[1]?.expected == 30, "Xeno independent progress")
+    var expired = sample
+    expired.expirePacks(at: Date().addingTimeInterval(11))
+    check(expired.packReception[1]?.issue == .timeout && expired.maximumCellGap == nil, "partial pack timeout")
+    receive(2,3663); receive(6,3667)
+    check(sample.packReception.isEmpty, "Xeno progress clears")
     let original = sample
     check(original.cellPacks == 2 && original.cellVoltages.count == 60, "two Xeno packs")
     receive(1,3642)
@@ -1057,10 +1065,18 @@ do {
     let fresh = sample
     receive(2,3700); receive(3,3800); receive(5,3700); receive(6,0)
     check(sample.bms == fresh.bms && sample.cellDates == fresh.cellDates, "ignore duplicate, extra and invalid pages")
+    check(sample.packReception[1]?.issue == .invalidCell(16), "Xeno rejected cell number")
     sample.expirePacks(at: Date().addingTimeInterval(61))
-    check(sample.bms.isEmpty && sample.cellVoltages.isEmpty, "Xeno old measurements expire")
+    check(sample.packReception.isEmpty && sample.bms.isEmpty && sample.cellVoltages.isEmpty, "Xeno old measurements expire")
     receive(1,3650); receive(2,3650, firmware: 504001)
     check(sample.bms.isEmpty, "no cross-firmware assembly")
+    check(sample.packReception[0]?.issue == .missingPage, "new firmware needs first page")
+    receive(1,3650, firmware: 501001); receive(3,3650, firmware: 501001)
+    check(sample.packReception[0]?.issue == .missingPage && sample.bms.isEmpty, "Apex missing second page")
+    receive(1,3650, firmware: 501001); receive(2,3650, firmware: 501001)
+    check(sample.packReception[0]?.received == 30 && sample.packReception[0]?.expected == 36, "Apex progress")
+    receive(3,3650, firmware: 501001)
+    check(sample.bms[0]?.count == 36 && sample.packReception.isEmpty, "Apex complete")
     print("PASS Xeno BMS atomic publication")
 }
 
@@ -1214,4 +1230,36 @@ do {
         check(sample.bms[index]?[0] == 4 && sample.cellDates[index] == stamp, "keep prior snapshot")
     }
     check(sample.cellPacks == 4 && sample.cellVoltages.count == 64, "four Begode packs")
+}
+
+do {
+    let decoder = VeteranProtocol()
+    var sample = Telemetry()
+    var frame = [UInt8](repeating: 0, count: 87)
+    frame.replaceSubrange(0..<4, with: [0xDC,0x5A,0x5C,83])
+    frame[4] = 50; frame[28] = 19; frame[29] = 137 // Lynx 5001
+    func receiveSensorPage(_ page: UInt8) {
+        frame[46] = page
+        seal(&frame)
+        _ = decoder.feed(Data(frame), into: &sample, cells: 36)
+    }
+    frame[69] = 255; frame[70] = 156; frame[72] = 125
+    receiveSensorPage(0)
+    check(sample.packCurrentMagnitude == [0: 1.0, 1: 1.25], "independent LK pack currents")
+    frame[47] = 255; frame[48] = 156
+    frame[49] = 9; frame[50] = 196
+    receiveSensorPage(7)
+    check(sample.packTemperatures[1]?.first == -1 && sample.packTemperatures[1]?.max() == 25, "signed LK temperatures")
+    check(sample.packTemperatures[0] == nil && sample.bms.isEmpty, "no invented cells")
+    var expired = sample
+    expired.expirePacks(at: Date().addingTimeInterval(6))
+    check(expired.packCurrentMagnitude.isEmpty && expired.packTemperatures[1] != nil, "independent sensor expiry")
+    frame[47] = 127; frame[48] = 255
+    receiveSensorPage(7)
+    check(sample.packTemperatures[1] == nil, "invalid temperatures rejected")
+    frame[47] = 0; frame[48] = 100
+    receiveSensorPage(3)
+    frame[29] = 138
+    receiveSensorPage(8)
+    check(sample.packTemperatures.isEmpty && sample.packCurrentMagnitude.isEmpty, "firmware clears pack sensors")
 }

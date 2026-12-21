@@ -271,6 +271,11 @@ final class VeteranProtocol: WheelProtocol {
             let raw = Int(f[30]) << 16 | f.u16be(28)
             if let previous = t.firmwareCode, previous != raw {
                 cycles.removeAll()
+                t.packReception.removeAll()
+                t.packCurrentMagnitude.removeAll()
+                t.packCurrentDate = nil
+                t.packTemperatures.removeAll()
+                t.temperatureDates.removeAll()
                 t.bms.removeAll()
                 t.cellDates.removeAll()
                 t.cellVoltages = []
@@ -319,6 +324,7 @@ final class VeteranProtocol: WheelProtocol {
             // Le courant batterie n’est pas envoyé : estimation à partir du courant moteur.
             t.currentEstimated = true
             t.current = t.phaseCurrent * t.pwm / 100
+            readPackSensors(f, into: &t)
             readCells(f, total: total, into: &t)
             t.sampleReceived = true
             t.timestamp = .now
@@ -327,43 +333,96 @@ final class VeteranProtocol: WheelProtocol {
         return updated
     }
 
+    // LeaperKim 1.4.8. The two pack currents have no direction in the
+    // manufacturer's display. Never substitute them for signed traction current.
+    private func readPackSensors(_ f: Bytes, into t: inout Telemetry) {
+        guard brand == .leaperkim, let code = t.firmwareCode, [50, 60, 70].contains(code / 100),
+              t.voltage > 0, f.count >= 63 else { return }
+        switch f[46] {
+        case 0, 4:
+            guard f.count >= 77 else { return }
+            t.packCurrentMagnitude.removeAll()
+            for pack in 0...1 {
+                let raw = f.s16be(69 + pack * 2)
+                if raw != -32768 && raw != 32767 {
+                    t.packCurrentMagnitude[pack] = Double(abs(raw)) / 100
+                }
+            }
+            t.packCurrentDate = t.packCurrentMagnitude.isEmpty ? nil : .now
+        case 3, 7:
+            let pack = Int(f[46]) / 4
+            let raw = (0..<6).map { f.s16be(47 + 2 * $0) }
+            guard raw.contains(where: { $0 != 0 }), raw.allSatisfy({ (-5000...12500).contains($0) }) else {
+                t.packTemperatures[pack] = nil
+                t.temperatureDates[pack] = nil
+                return
+            }
+            t.packTemperatures[pack] = raw.map { Double($0) / 100 }
+            t.temperatureDates[pack] = .now
+        default: break
+        }
+    }
+
     /// Trames longues (BMS intelligent, vérifié sur Nosfet NF8550) : l’octet 46 donne la page.
     /// Pages 1/2 et 5/6 à partir de 53, pages 3/7 à partir de 59.
     /// Priorité au modèle. Le repli à l’octet 52 reste à confirmer selon le firmware.
     private func readCells(_ f: Bytes, total: Int, into t: inout Telemetry) {
-        guard total >= 74 else { return }
+        guard total >= 51 else { return }
         let page = Int(f[46])
         guard [1, 2, 3, 5, 6, 7].contains(page) else { return }
         let pack = page / 4
         let part = page % 4
         let now = Date()
+        let knownCount = Self.identity(t.firmwareCode ?? 0)?.cells
+        if let n = knownCount, (part - 1) * 15 >= n { return }
         if part == 1 {
-            let n = Self.identity(t.firmwareCode ?? 0)?.cells ?? Int(f[52])
             cycles[pack] = nil
+            t.packReception[pack] = nil
+            let n = knownCount ?? (total >= 57 ? Int(f[52]) : 0)
             guard (8...42).contains(n) else { return }
             cycles[pack] = PackCycle(start: now, cells: Array(repeating: 0, count: n))
+            t.packReception[pack] = PackReception(started: now, received: 0, expected: n)
         }
         // Consume once. A duplicate tail, an extra page on 30S or a broken
         // sequence must never refresh the age of a previous measurement.
-        guard var cycle = cycles.removeValue(forKey: pack), cycle.next == part,
-              (0...10).contains(now.timeIntervalSince(cycle.start)) else { return }
+        guard var cycle = cycles.removeValue(forKey: pack) else {
+            if let n = knownCount, t.packReception[pack] == nil, t.bms[pack] == nil {
+                t.packReception[pack] = PackReception(started: now, received: 0, expected: n, issue: .missingPage)
+            }
+            return
+        }
+        guard cycle.next == part else {
+            t.packReception[pack]?.issue = .missingPage
+            return
+        }
+        guard (0...10).contains(now.timeIntervalSince(cycle.start)) else {
+            t.packReception[pack]?.issue = .timeout
+            return
+        }
         let base = (part - 1) * 15
         let offset = part == 3 ? 59 : 53
         let length = min(15, cycle.cells.count - base)
         guard length > 0, offset + 2 * length <= total - 4 else {
+            t.packReception[pack]?.issue = .truncated
             stats.rejected += 1
             return
         }
         for k in 0..<length {
             let mv = f.u16be(offset + 2 * k)
-            guard (2001...4499).contains(mv) else { stats.rejected += 1; return }
+            guard (2001...4499).contains(mv) else {
+                t.packReception[pack]?.issue = .invalidCell(base + k + 1)
+                stats.rejected += 1
+                return
+            }
             cycle.cells[base + k] = Double(mv) / 1000
         }
         if base + length < cycle.cells.count {
+            t.packReception[pack] = PackReception(started: cycle.start, received: base + length, expected: cycle.cells.count)
             cycle.next += 1
             cycles[pack] = cycle
             return
         }
+        t.packReception[pack] = nil
         t.bms[pack] = cycle.cells
         t.cellDates[pack] = now
         let full = t.bms.keys.sorted().compactMap { t.bms[$0] }

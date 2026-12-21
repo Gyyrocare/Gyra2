@@ -202,8 +202,20 @@ struct SpeedWarning {
     }
 }
 
+/// État de réception uniquement. Les cellules partielles restent dans le décodeur.
+struct PackReception: Equatable {
+    enum Issue: Equatable {
+        case missingPage, timeout, truncated, invalidCell(Int)
+    }
+    let started: Date
+    let received: Int
+    let expected: Int
+    var issue: Issue? = nil
+}
+
 /// Télémétrie normalisée, quelle que soit la marque.
 struct Telemetry: Equatable {
+    var packReception: [Int: PackReception] = [:]
     var lateralCutoff: Int?
     var pedalTiltDegrees: Double?
     var lateralReceived: Date?
@@ -229,6 +241,8 @@ struct Telemetry: Equatable {
     var firmwareVersion: String?
     var packCycles: [Int: Int] = [:]
     var packTemperatures: [Int: [Double]] = [:]
+    var packCurrentMagnitude: [Int: Double] = [:]
+    var packCurrentDate: Date?
     var speedAlarms: [Int] = []
     var controllerModel: String?
     var firmwareCode: Int?
@@ -250,6 +264,16 @@ struct Telemetry: Equatable {
 
     mutating func expirePacks(at now: Date) {
         func stale(_ stamp: Date) -> Bool { !(0...60).contains(now.timeIntervalSince(stamp)) }
+        if let date = packCurrentDate, !(0...5).contains(now.timeIntervalSince(date)) {
+            packCurrentDate = nil
+            packCurrentMagnitude.removeAll()
+        }
+        for (pack, progress) in packReception {
+            if stale(progress.started) { packReception[pack] = nil }
+            else if progress.issue == nil && now.timeIntervalSince(progress.started) > 10 {
+                packReception[pack]?.issue = .timeout
+            }
+        }
         let expired = cellDates.filter { stale($0.value) }.keys
         if !expired.isEmpty {
             for id in expired { bms[id] = nil; cellDates[id] = nil }

@@ -2,10 +2,40 @@ import SwiftUI
 import PhotosUI
 import UniformTypeIdentifiers
 
+struct PackReceptionView: View {
+    let t: Telemetry
+
+    private func reason(_ issue: PackReception.Issue) -> String {
+        switch issue {
+        case .missingPage: return "Page manquante ou reçue dans le désordre"
+        case .timeout: return "Réception interrompue après 10 s"
+        case .truncated: return "Page Bluetooth incomplète"
+        case .invalidCell(let index): return "Mesure rejetée pour la cellule \(index)"
+        }
+    }
+
+    var body: some View {
+        ForEach(t.packReception.keys.sorted(), id: \.self) { pack in
+            if let progress = t.packReception[pack], t.bms[pack] == nil || progress.issue != nil {
+                VStack(alignment: .leading, spacing: 5) {
+                    LabeledContent("Pack \(pack + 1) · réception", value: "\(progress.received)/\(progress.expected) cellules")
+                    if let issue = progress.issue {
+                        Text(reason(issue)).foregroundStyle(Theme.warn)
+                        Text(t.bms[pack] == nil ? "En attente d’un relevé complet." : "Le dernier relevé complet reste affiché.").foregroundStyle(Theme.fg2)
+                    } else {
+                        ProgressView(value: Double(progress.received), total: Double(progress.expected)).tint(Theme.cyan)
+                    }
+                }.font(.footnote).padding(12).pane()
+            }
+        }
+    }
+}
+
 struct PackComparison: View {
     let t: Telemetry
     var body: some View {
-        let keys = Set(t.bms.keys).union(t.packCycles.keys).union(t.packTemperatures.keys).sorted()
+        let keys = Set(t.bms.keys).union(t.packCycles.keys).union(t.packTemperatures.keys).union(t.packCurrentMagnitude.keys).sorted()
+        PackReceptionView(t: t)
         if !keys.isEmpty {
             VStack(alignment: .leading, spacing: 8) {
                 ForEach(keys, id: \.self) { key in
@@ -18,12 +48,23 @@ struct PackComparison: View {
                         }
                     }
                     if cells.count > 1, let low = cells.min(), let high = cells.max() {
+                        if low != high, let minIndex = cells.firstIndex(of: low), let maxIndex = cells.firstIndex(of: high) {
+                            LabeledContent("Plus basse · n° \(minIndex + 1)", value: nf(low, 3) + " V")
+                            LabeledContent("Plus haute · n° \(maxIndex + 1)", value: nf(high, 3) + " V")
+                        }
                         LabeledContent("Cellules", value: "\(nf(low, 3)) – \(nf(high, 3)) V")
                         LabeledContent("Écart", value: "\(nf((high - low) * 1000)) mV")
                     }
                     if let n = t.packCycles[key] { LabeledContent("Cycles", value: String(n)) }
-                    if let maxTemp = t.packTemperatures[key]?.max() {
-                        LabeledContent("Température maximale", value: "\(nf(maxTemp, 1)) °C")
+                    if let amps = t.packCurrentMagnitude[key] {
+                        LabeledContent("Courant absolu", value: nf(amps, 2) + " A")
+                    }
+                    if let sensors = t.packTemperatures[key], let maxTemp = sensors.max() {
+                        DisclosureGroup("Température maximale · " + nf(maxTemp, 1) + " °C") {
+                            ForEach(sensors.indices, id: \.self) { i in
+                                LabeledContent("Sonde \(i + 1)", value: nf(sensors[i], 1) + " °C")
+                            }
+                        }
                     }
                 }
             }.font(.subheadline).padding().pane()

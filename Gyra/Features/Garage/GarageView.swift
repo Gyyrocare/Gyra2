@@ -306,6 +306,9 @@ struct CellsView: View {
         ScreenScroll {
             LargeTitle(title: L("cells.title"), subtitle: L("cells.lead"))
             CellJournal(wheelID: app.currentWheel.id).id(app.currentWheel.id)
+            if app.isConnected && !app.wheel.stale {
+                PackReceptionView(t: app.telemetry)
+            }
             if app.wheel.stale || !app.isConnected {
                 Text("Télémétrie périmée").foregroundStyle(Theme.warn)
             } else if !app.telemetry.bms.isEmpty {
@@ -329,7 +332,9 @@ struct CellsView: View {
                     }
                 }
             } else if cells.isEmpty {
-                infoCard(icon: "info.circle", tone: .neutral, title: L("cells.none"), body: L("cells.noneB"))
+                if app.telemetry.packReception.isEmpty {
+                    infoCard(icon: "info.circle", tone: .neutral, title: L("cells.none"), body: L("cells.noneB"))
+                }
             } else {
                 let mn = cells.min() ?? 0, mx = cells.max() ?? 0
                 VStack(alignment: .leading, spacing: 14) {

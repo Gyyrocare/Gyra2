@@ -955,7 +955,7 @@ private struct NosfetDetails: View {
             VStack(spacing: 8) {
                 LabeledContent("Tension mesurée", value: nf(t.voltage, 2) + " V")
                 LabeledContent("Courant de phase", value: nf(t.phaseCurrent, 1) + " A")
-                if t.bms.isEmpty { Text("En attente des cellules…") }
+                if t.bms.isEmpty && t.packReception.isEmpty { Text("En attente des cellules…") }
                 else { PackComparison(t: t) }
                 NavigationLink { CellsView() } label: { Label("Détail des cellules", systemImage: "battery.75percent") }
             }.font(.footnote).padding(.top, 8)
@@ -1171,7 +1171,7 @@ struct WheelSetup: View {
                         Text("Lecture seule • Bridage non appliqué par Gyra").font(.caption.bold()).foregroundStyle(Theme.warn)
                     }
                 if w.telemetry.speed == 0 { RideThresholds() }
-                if !w.telemetry.bms.isEmpty { PackComparison(t: w.telemetry) }
+                if !w.telemetry.bms.isEmpty || !w.telemetry.packReception.isEmpty { PackComparison(t: w.telemetry) }
             } else {
                 Text("Connecte cette roue et attends des données récentes.").padding().pane()
             }
