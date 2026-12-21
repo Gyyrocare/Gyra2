@@ -46,7 +46,7 @@ enum BLEProfile: String, Codable, CaseIterable {
                 if size >= 8, b.count >= size, NinebotLegacyProtocol.valid(Array(b.prefix(size))) { return .ninebotLegacy }
             }
             if b.starts(with: [0x55,0xAA]), b.count >= 24,
-               b[(i + 20)...].starts(with: [0x5A,0x5A,0x5A,0x5A]), [0,2,3,4,7].contains(b[i+18]) { return .gotway }
+               b[(i + 20)...].starts(with: [0x5A,0x5A,0x5A,0x5A]), [0,2,3,4,5,6,7].contains(b[i+18]) { return .gotway }
             if b.starts(with: [0xAA,0x55]), b.count >= 20,
                [0xA9,0xB9,0xF5,0xA4,0xB5,0xBB,0xB3,0xF1,0xF2].contains(b[i+16]) { return .kingsong }
         }

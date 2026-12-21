@@ -393,10 +393,14 @@ ksB9[10] = 18
 ksB9[11] = 0
 _ = ksReader.feed(ksB9, into: &ksLive, cells: 20)
 check(ksReader.headlightPacket(.automatic, preserving: 0, sample: ksLive) == ksFrame(0x73, [20,0]), "preserve voice enabled")
+check(ksReader.voicePacket(false, preserving: .on, sample: ksLive) == ksFrame(0x73, [18,1]), "disable voice preserves lamp")
+check(ksReader.voicePacket(false, preserving: .off, sample: ksLive) == nil, "changed lamp blocks voice")
+check(ksReader.voicePacket(true, preserving: .on, sample: ksLive) == nil, "unchanged voice")
 ksB9[11] = 1
 _ = ksReader.feed(ksB9, into: &ksLive, cells: 20)
 check(ksReader.headlightPacket(.off, preserving: 0, sample: ksLive) == nil, "changed voice blocks write")
 check(ksReader.headlightPacket(.off, preserving: 1, sample: ksLive) == ksFrame(0x73, [19,1]), "preserve voice disabled")
+check(ksReader.voicePacket(true, preserving: .on, sample: ksLive) == ksFrame(0x73, [18,0]), "enable voice preserves lamp")
 check(ksReader.encode(.light(true)).isEmpty, "no generic KS light writes")
 let ksColors: [UInt8] = [255,0,0, 0,255,0, 0,0,255, 18,52,86]
 _ = ksReader.feed(ksFrame(0x5C, ksColors), into: &ksLive, cells: 20)
@@ -1092,7 +1096,7 @@ do {
     check(request.valid(identity: identity, stoppedSince: stop, level: nil, packet: packet, at: instant), "headlight survives stop")
     check(!request.valid(identity: originalID, stoppedSince: nil, level: nil, packet: packet, at: instant), "no wheel change")
     check(request.readback(identity: identity, stoppedSince: nil, sample: ride, subscribed: true, awaitingWrite: false, sent: instant, now: instant) == .eligible, "rolling readback")
-    for item: WheelManualAction in [.volume(50), .daytime(true), .legacyLEDs(false), .veteran(504005,.beeper(35)), .veteran(504005,.brightness(60)), .veteran(504005,.display(1)), .ksHeadlight(.automatic,0)] {
+    for item: WheelManualAction in [.volume(50), .daytime(true), .legacyLEDs(false), .veteran(504005,.beeper(35)), .veteran(504005,.brightness(60)), .veteran(504005,.display(1)), .ksHeadlight(.automatic,0), .ksVoice(true,.on)] {
         check(!item.permitted(ride, since: nil, at: instant), "only direct headlight in motion")
     }
     check(!lamp.permitted(ride, since: nil, at: instant.addingTimeInterval(2)), "stale headlight")
@@ -1155,4 +1159,59 @@ do {
     frame.removeLast()
     let short = VeteranSettings(Bytes(frame), firmware: 5001, brand: .leaperkim)!
     check(short.chargeLimitV == nil && short.brakeAlarmPercent == nil, "unknown base and CRC boundary")
+}
+
+do {
+    let bg = GotwayProtocol()
+    var sample = Telemetry()
+    var page = gw
+    page[18] = 4; page[19] = 24; page[17] = 9
+    page[11] = 32; page[13] = 7; page[15] = 1
+    for (bits, expected) in [(0, PedalMode.soft), (1, .medium), (2, .hard)] {
+        page[6] = UInt8(bits << 5) | 1
+        _ = bg.feed(Data(page), into: &sample, cells: 24)
+        check(sample.pedals == expected && sample.begodeSettings?.tiltLevel == 2, "Begode modern mode")
+    }
+    check(sample.begodeSettings?.ambientMode == 7 && sample.begodeSettings?.tiltbackSpeed == 32 && sample.lightOn == true, "Begode lighting and speed")
+    let lamp = sample.begodeSettings!
+    check(lamp.lampPacket(device: 9, on: false, now: .now) == Data([0x45]), "Begode off")
+    check(lamp.lampPacket(device: 9, on: true, now: .now) == nil, "Begode no redundant write")
+    check(lamp.lampPacket(device: 9, on: false, now: lamp.received.addingTimeInterval(4)) == nil, "Begode stale state")
+    page[15] = 0
+    for device in [0, 8, 205, 9] {
+        page[17] = UInt8(device)
+        _ = bg.feed(Data(page), into: &sample, cells: 24)
+        let packet = sample.begodeSettings?.lampPacket(device: device, on: true, now: .now)
+        check(packet == (device == 9 ? Data([0x51]) : nil), "Begode supported lamp types")
+    }
+    page[17] = 8; page[13] = 10; page[6] = 97; page[7] = 128
+    _ = bg.feed(Data(page), into: &sample, cells: 24)
+    check(sample.lightOn == nil && sample.pedals == nil && sample.begodeSettings?.tiltLevel == nil && sample.begodeSettings?.ambientMode == nil, "Begode unknown values")
+    page[19] = 0; page[6] = 0
+    _ = bg.feed(Data(page), into: &sample, cells: 24)
+    check(sample.begodeSettings == nil && sample.pedals == .hard, "legacy settings isolated")
+}
+
+do {
+    var sample = Telemetry()
+    let decoder = GotwayProtocol()
+    for (index, kind) in [2,3,5,6].enumerated() {
+        var row = gw
+        row[18] = UInt8(kind)
+        for k in 0..<8 { row[2+2*k] = 15; row[3+2*k] = 160 }
+        check(BLEProfile.serial(row, name: "?") == .gotway, "Begode BMS profile")
+        _ = decoder.feed(Data(row), into: &sample, cells: 16)
+        check(sample.bms[index] == nil, "partial pack hidden")
+        row[19] = 1
+        _ = decoder.feed(Data(row), into: &sample, cells: 16)
+        let stamp = sample.cellDates[index]
+        check(sample.bms[index]?.count == 16 && stamp != nil, "complete pack")
+        row[3] = 150
+        _ = decoder.feed(Data(row), into: &sample, cells: 16)
+        check(sample.bms[index]?[8] == 4 && sample.cellDates[index] == stamp, "ignore duplicate tail")
+        row[19] = 0
+        _ = decoder.feed(Data(row), into: &sample, cells: 16)
+        check(sample.bms[index]?[0] == 4 && sample.cellDates[index] == stamp, "keep prior snapshot")
+    }
+    check(sample.cellPacks == 4 && sample.cellVoltages.count == 64, "four Begode packs")
 }

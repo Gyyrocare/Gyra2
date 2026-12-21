@@ -274,6 +274,7 @@ struct Telemetry: Equatable {
     var cellVoltages: [Double] = []    // V par cellule (roues avec BMS intelligent), pack après pack
     var cellPacks: Int = 1             // nombre de packs (Nosfet : 2 BMS)
     var lightOn: Bool?
+    var begodeSettings: BegodeSettings?
     var pedals: PedalMode?
     var errorCode: String?
     var timestamp: Date = .now

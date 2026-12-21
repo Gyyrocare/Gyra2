@@ -387,9 +387,38 @@ final class VeteranProtocol: WheelProtocol {
 
 // MARK: - Begode / Gotway / Extreme Bull
 
+struct BegodeSettings: Equatable {
+    let received = Date()
+    let deviceType: Int
+    let tiltLevel: Int?
+    let ambientMode: Int?
+    let tiltbackSpeed: Int?
+    let lightMode: UInt8?
+
+    func lampPacket(device: Int, on: Bool, now: Date) -> Data? {
+        guard deviceType == device, (1...32767).contains(device), device != 8, device != 205,
+              (0...3).contains(now.timeIntervalSince(received)),
+              let mode = lightMode, mode <= 2, on == (mode == 0) else { return nil }
+        return Data([on ? 0x51 : 0x45])
+    }
+
+    init?(_ f: Bytes) {
+        guard f.count == 24, f[18] == 4, f[19] == 24 else { return nil }
+        deviceType = f.u16be(16)
+        let level = (f.u16be(6) >> 7) & 3
+        tiltLevel = level < 3 ? level : nil
+        let band = f.u16be(12)
+        ambientMode = band <= 9 ? band : nil
+        let speed = f.u16be(10)
+        tiltbackSpeed = (1...100).contains(speed) ? speed : nil
+        lightMode = deviceType != 8 && f[15] <= 3 ? f[15] : nil
+    }
+}
+
 final class GotwayProtocol: WheelProtocol {
     private(set) var stats = DecoderStats()
-    private var pages: [[Double]] = [[], []]
+    private var pages = Array(repeating: [Double](), count: 4)
+    private var pageStart = [Date?](repeating: nil, count: 4)
     private var lastElectrical: Date?
     let brand = WheelBrand.gotway
     let reportsLimit = true
@@ -429,21 +458,29 @@ final class GotwayProtocol: WheelProtocol {
                 t.sampleReceived = true
                 t.timestamp = .now
                 stats.decoded += 1; updated = true
-            case 2, 3:
-                let pack = Int(f[18]) - 2
+            case 2, 3, 5, 6:
+                let pack = Int(f[18]) - (f[18] < 4 ? 2 : 3)
                 let base = Int(f[19]) * 8
                 guard (8...60).contains(cells), base < cells else { stats.rejected += 1; continue }
-                if base == 0 { pages[pack] = Array(repeating: 0, count: cells) }
-                guard pages[pack].count == cells else { continue }
+                if base == 0 {
+                    pages[pack] = Array(repeating: 0, count: cells)
+                    pageStart[pack] = .now
+                }
+                guard let start = pageStart[pack], (0...15).contains(Date().timeIntervalSince(start)),
+                      pages[pack].count == cells else { stats.rejected += 1; continue }
                 for k in 0..<min(8, cells - base) {
                     let mv = f.u16be(2 + 2 * k)
                     pages[pack][base + k] = (2001...4499).contains(mv) ? Double(mv) / 1000 : 0
                 }
-                t.bms[pack] = pages[pack].contains(0) ? nil : pages[pack]
-                t.cellDates[pack] = t.bms[pack] == nil ? nil : Date()
+                stats.decoded += 1
+                // Keep the last complete snapshot until it expires. Never refresh
+                // its date with a partial page or a duplicate trailing fragment.
+                guard !pages[pack].contains(0) else { continue }
+                t.bms[pack] = pages[pack]
+                pageStart[pack] = nil
+                t.cellDates[pack] = start
                 t.cellVoltages = t.bms.keys.sorted().flatMap { t.bms[$0] ?? [] }
                 t.cellPacks = t.bms.count
-                stats.decoded += 1
                 updated = true
             case 7:
                 t.current = Double(f.s16be(2)) / 100
@@ -457,7 +494,14 @@ final class GotwayProtocol: WheelProtocol {
             case 0x04:
                 t.totalDistance = Double(f.u32be(2)) / 1000
                 let settings = f.u16be(6)
-                t.pedals = [PedalMode.hard, .medium, .soft][safe: (settings >> 13) & 0x3]
+                t.begodeSettings = BegodeSettings(f)
+                if let page = t.begodeSettings {
+                    t.pedals = [PedalMode.soft, .medium, .hard][safe: settings >> 13]
+                    t.lightOn = page.lightMode.map { $0 != 0 }
+                } else {
+                    t.pedals = [PedalMode.hard, .medium, .soft][safe: (settings >> 13) & 0x3]
+                    t.lightOn = nil
+                }
                 // Limit interpretation needs the firmware identifier.
                 stats.decoded += 1; updated = true
             default: break
@@ -545,6 +589,14 @@ final class KingsongProtocol: WheelProtocol {
             result[4 + 3 * index] = UInt8(truncatingIfNeeded: color)
         }
         return result
+    }
+
+    func voicePacket(_ enabled: Bool, preserving mode: KSHeadlight, sample: Telemetry) -> Data? {
+        let target: UInt8 = enabled ? 0 : 1
+        guard identified, validSamples >= 2, let current = sample.ksHeadlight,
+              current.mode == mode, current.voiceByte <= 1, current.voiceByte != target,
+              (0...3).contains(Date().timeIntervalSince(current.received)) else { return nil }
+        return frame(0x73, [2: mode.rawValue, 3: target])
     }
 
     func headlightPacket(_ target: KSHeadlight, preserving voice: UInt8, sample: Telemetry) -> Data? {
@@ -946,6 +998,8 @@ struct WheelProposal: Equatable {
 enum WheelManualAction: Equatable {
     case p6Light(P6LightChange)
     case veteran(Int, VeteranChange)
+    case begodeLamp(Int, Bool)
+    case ksVoice(Bool, KSHeadlight)
     case ksBrightness(Int, Int)
     case ksHeadlight(KSHeadlight, UInt8)
     case mode(KSDecoration, KSMode)
@@ -959,14 +1013,14 @@ enum WheelManualAction: Equatable {
     // Only explicit front-lamp on/off requests may cross a stop or start.
     var isHeadlightSwitch: Bool {
         switch self {
-        case .headlight, .veteran(_, .lamp), .ksHeadlight(.on, _), .ksHeadlight(.off, _): return true
+        case .begodeLamp, .headlight, .veteran(_, .lamp), .ksHeadlight(.on, _), .ksHeadlight(.off, _): return true
         default: return false
         }
     }
 
     var switchesOff: Bool {
         switch self {
-        case .headlight(false), .veteran(_, .lamp(false)), .ksHeadlight(.off, _): return true
+        case .begodeLamp(_, false), .headlight(false), .veteran(_, .lamp(false)), .ksHeadlight(.off, _): return true
         default: return false
         }
     }
@@ -1032,7 +1086,7 @@ final class InMotionV2Protocol: WheelProtocol {
         case .p6Light(let change):
             guard isP6, let bytes = settings?.control(change) else { return nil }
             return message(.control, bytes)
-        case .legacyLEDs, .decoration, .palette, .mode, .ksHeadlight, .ksBrightness, .veteran: return nil
+        case .legacyLEDs, .decoration, .palette, .mode, .ksHeadlight, .ksBrightness, .ksVoice, .begodeLamp, .veteran: return nil
         case .headlight(let enabled):
             let value: UInt8 = enabled ? 1 : 0
             return message(.control, isP6 ? [0x50, value, value] : [0x50, value])
@@ -1218,6 +1272,7 @@ extension WheelManualAction {
         case .veteran(_, .lamp(let on)): return on ? "Allumer le phare" : "Éteindre le phare"
         case .veteran(_, .brightness(let value)): return "Rétroéclairage à \(value) %"
         case .veteran(_, .display(let mode)): return mode == 0 ? "Afficher en km/h" : "Afficher en mph"
+        case .ksVoice(let on, _): return on ? "Activer les annonces vocales" : "Désactiver les annonces vocales"
         case .ksBrightness(_, let value): return "Luminosité du phare à \(value) %"
         case .ksHeadlight(let mode, _): return "Phare · " + mode.title
         case .mode(let kind, let target): return kind.rawValue + " · " + kind.label(target)
@@ -1226,7 +1281,7 @@ extension WheelManualAction {
         case .decoration(let kind, let on): return (on ? "Activer " : "Désactiver ") + kind.rawValue
         case .legacyLEDs(let on): return on ? "Activer les LED" : "Désactiver les LED"
         case .volume(let value): return "Régler le volume à \(value) %"
-        case .headlight(let on): return on ? "Allumer le phare" : "Éteindre le phare"
+        case .begodeLamp(_, let on), .headlight(let on): return on ? "Allumer le phare" : "Éteindre le phare"
         case .daytime(let on): return on ? "Activer les feux de jour" : "Désactiver les feux de jour"
         }
     }

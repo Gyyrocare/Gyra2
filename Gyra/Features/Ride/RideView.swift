@@ -76,7 +76,7 @@ struct RideView: View {
                     NavigationLink { WheelSetup(id: id).id(id) } label: {
                         Label(L("ridePlus.setupPrefix") + app.currentWheel.displayName, systemImage: "slider.horizontal.3")
                     }.buttonStyle(.gyraPrimary)
-                    if quickWheel && (app.wheel.showsLegacyControls || app.wheel.showsV2Controls || app.wheel.showsKSControls || app.wheel.showsVeteranControls) {
+                    if quickWheel && (app.wheel.showsLegacyControls || app.wheel.showsV2Controls || app.wheel.showsKSControls || app.wheel.showsVeteranControls || app.wheel.showsBegodeControls) {
                         WheelSettingsPanel(id: id).id(id)
                     }
                 }
@@ -615,7 +615,7 @@ struct RideHeadlight: View {
         let w = app.wheel
         if w.physicalConnection, let id = w.deviceID,
            w.profile == .nosfet || w.profile == .veteran || w.showsV2Controls ||
-           w.profile == .inMotionV1 || (w.showsKSControls && w.telemetry.ksHeadlight != nil) {
+           w.profile == .inMotionV1 || w.showsBegodeControls || (w.showsKSControls && w.telemetry.ksHeadlight != nil) {
             let action = w.headlightSwitch
             let ready = action.map { w.canSwitch($0) } ?? false
             let on = action?.switchesOff == true
@@ -650,7 +650,7 @@ private struct WheelSettingsPanel: View {
 
     var body: some View {
         let w = app.wheel
-        let name = w.legacySettings?.model ?? w.telemetry.controllerModel ?? (w.showsV2Controls ? "P6" : "Roue")
+        let name = w.legacySettings?.model ?? w.telemetry.controllerModel ?? (w.showsV2Controls ? "P6" : (w.profile == .gotway ? "Begode" : "Roue"))
         VStack(alignment: .leading, spacing: 12) {
             HStack {
                 Label(name, systemImage: "slider.horizontal.3").font(.headline)
@@ -661,7 +661,13 @@ private struct WheelSettingsPanel: View {
                     .foregroundStyle(w.lightingReady ? Theme.ok : Theme.fg2)
             }
             if !w.stale {
-                if w.showsKSControls {
+                if w.profile == .gotway {
+                    if let action = w.headlightSwitch {
+                        WheelLightButton(title: "Phare", icon: "headlight.high.beam.fill", on: action.switchesOff) {
+                            propose(action)
+                        }.disabled(!w.canSwitch(action))
+                    }
+                } else if w.showsKSControls {
                     DisclosureGroup("Phare, LED et réglages", isExpanded: $kingSongExpanded) {
                         KingSongSettings(id: id, propose: propose).padding(.top, 8)
                     }
@@ -799,13 +805,24 @@ private struct InMotionPanel: View {
                     LabeledContent("Poignée", value: s.handleButton ? "Active" : "Inactive")
                     LabeledContent("Son moteur", value: s.motorSound ? "Actif" : "Inactif")
                     LabeledContent("Transport", value: s.transport ? "Actif" : "Inactif")
-                    if s.split {
+                    if let pwm = s.dynamicPWM { LabeledContent("PWM du tilt-back dynamique", value: nf(pwm, 1) + " %") }
+                    if let pwm = s.pwmAlarm1 { LabeledContent("Alarme PWM 1", value: nf(pwm, 1) + " %") }
+                    if let pwm = s.pwmAlarm2 { LabeledContent("Alarme PWM 2", value: nf(pwm, 1) + " %") }
+                    if s.split && (s.acceleration > 100 || s.braking > 100) {
+                        Text("Accélération et freinage indisponibles")
+                    } else if s.split {
                         LabeledContent("Accélération", value: "\(s.acceleration) %")
                         LabeledContent("Freinage", value: "\(s.braking) %")
                     } else { Text("Réglage séparé désactivé") }
                 } else if let settings = w.vSettings {
                     LabeledContent("Dernière lecture") { Text(settings.received, style: .time) }
-                    if settings.daytime == nil { Text("État des feux de jour indisponible") }
+                    if (0...15).contains(Date().timeIntervalSince(settings.received)) {
+                        if let angle = settings.pedalAngle { LabeledContent("Inclinaison", value: nf(angle, 2) + "°") }
+                        if let sensitivity = settings.pedals.sensitivity { LabeledContent("Sensibilité", value: String(sensitivity) + " %") }
+                        if let speed = settings.speedAlarm { LabeledContent("Alarme de vitesse", value: nf(speed, 1) + " km/h") }
+                        if let tiltback = settings.tiltback { LabeledContent("Tilt-back", value: nf(tiltback, 1) + " km/h") }
+                        if settings.daytime == nil { Text("État des feux de jour indisponible") }
+                    } else { Text("En attente d’une nouvelle lecture…") }
                 } else { Text("Lecture en cours…") }
             }.font(.footnote).padding(.top, 8)
         }.font(.subheadline)
@@ -1038,6 +1055,12 @@ private struct KingSongSettings: View {
                 }
             }
             if let state = sample.ksHeadlight {
+                WheelLightButton(title: "Annonces vocales", icon: "speaker.wave.2", on: state.voiceByte == 0) {
+                    propose(.ksVoice(state.voiceByte == 1, state.mode))
+                }
+                .disabled(!w.lightingReady || w.lightingBusy ||
+                          !(0...3).contains(Date().timeIntervalSince(state.received)))
+                Text("La désactivation peut couper des avertissements vocaux de la roue.").font(.caption).foregroundStyle(Theme.fg2)
                 Menu("Phare · " + state.mode.title) {
                     ForEach(KSHeadlight.allCases, id: \.self) { mode in
                         Button(mode.title) { propose(.ksHeadlight(mode, state.voiceByte)) }
@@ -1126,7 +1149,7 @@ struct WheelSetup: View {
             LargeTitle(title: title, subtitle: L("ridePlus.setup"))
             if w.physicalConnection && w.deviceID == id && w.hasSample && !w.stale {
                 if w.telemetry.speed == 0 { RidePresetPicker() }
-                    if app.wheel.showsV2Controls || app.wheel.showsLegacyControls || app.wheel.showsKSControls || app.wheel.showsVeteranControls, let id = app.wheel.deviceID {
+                    if app.wheel.showsV2Controls || app.wheel.showsLegacyControls || app.wheel.showsKSControls || app.wheel.showsVeteranControls || app.wheel.showsBegodeControls, let id = app.wheel.deviceID {
                         WheelSettingsPanel(id: id).id(id)
                     } else if app.wheel.profile == .nosfet || app.wheel.profile == .veteran {
                         VStack(alignment: .leading, spacing: 6) {

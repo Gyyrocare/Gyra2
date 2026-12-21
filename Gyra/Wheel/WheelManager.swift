@@ -264,6 +264,13 @@ final class WheelManager: NSObject {
               (0...15).contains(Date().timeIntervalSince(s.received)) else { return false }
         return veteranWriteLimit >= 13
     }
+    var showsBegodeControls: Bool {
+        guard state == .connected, profile == .gotway, brand == .gotway, hasSample,
+              proto is GotwayProtocol, writeChar?.uuid == BLEIDs.serialChar,
+              notifyChar?.uuid == BLEIDs.serialChar, let page = telemetry.begodeSettings,
+              let mode = page.lightMode else { return false }
+        return page.lampPacket(device: page.deviceType, on: mode == 0, now: .now) != nil
+    }
     var showsKSControls: Bool {
         state == .connected && profile == .kingsong && hasSample &&
         (proto as? KingsongProtocol)?.identified == true && writeChar?.uuid == BLEIDs.serialChar
@@ -275,6 +282,10 @@ final class WheelManager: NSObject {
     }
 
     private func manualPacket(_ action: WheelManualAction) -> Data? {
+        if case .begodeLamp(let device, let on) = action {
+            guard showsBegodeControls else { return nil }
+            return telemetry.begodeSettings?.lampPacket(device: device, on: on, now: .now)
+        }
         if case .veteran(let code, .hardness) = action {
             guard profile == .veteran, brand == .leaperkim,
                   let model = VeteranProtocol.identity(code)?.model,
@@ -287,6 +298,9 @@ final class WheelManager: NSObject {
         }
         if showsLegacyControls, case .headlight(let target) = action {
             return (proto as? InMotionV1Protocol)?.headlightPacket(target)
+        }
+        if showsKSControls, case .ksVoice(let on, let mode) = action {
+            return (proto as? KingsongProtocol)?.voicePacket(on, preserving: mode, sample: telemetry)
         }
         if showsKSControls, case .ksBrightness(let original, let target) = action {
             return (proto as? KingsongProtocol)?.brightnessPacket(target, from: original, sample: telemetry)
@@ -314,7 +328,7 @@ final class WheelManager: NSObject {
         return (proto as? InMotionV2Protocol)?.lightingPacket(action)
     }
     var lightingReady: Bool {
-        (showsV2Controls || showsLegacyControls || showsKSControls || showsVeteranControls) && notifyReady && !stale && hasSample &&
+        (showsV2Controls || showsLegacyControls || showsKSControls || showsVeteranControls || showsBegodeControls) && notifyReady && !stale && hasSample &&
         WheelManualAction.allowed(telemetry, since: stoppedSince, at: .now)
     }
     var lightingBusy: Bool { lightingRequest != nil }
@@ -336,6 +350,8 @@ final class WheelManager: NSObject {
         case .veteran(_, .brightness): return telemetry.veteranSettings?.brightness
         case .veteran(_, .hardness): return telemetry.veteranSettings?.continuousHardness
         case .veteran(_, .beeper): return telemetry.veteranSettings?.beeper
+        case .begodeLamp: return telemetry.begodeSettings?.lightMode.map { Int($0) }
+        case .ksVoice: return telemetry.ksHeadlight.map { Int($0.voiceByte) }
         case .ksBrightness: return telemetry.headlightBrightness
         case .ksHeadlight: return telemetry.ksHeadlight.map { Int($0.mode.rawValue) }
         case .mode(let kind, _): return telemetry.decorationModes[kind].map { Int($0.mode.rawValue) }
@@ -349,6 +365,9 @@ final class WheelManager: NSObject {
     }
 
     var headlightSwitch: WheelManualAction? {
+        if showsBegodeControls, let page = telemetry.begodeSettings, let mode = page.lightMode {
+            return .begodeLamp(page.deviceType, mode == 0)
+        }
         if showsVeteranControls, let s = telemetry.veteranSettings, let on = s.light {
             return .veteran(s.firmware, .lamp(!on))
         }
@@ -447,6 +466,12 @@ final class WheelManager: NSObject {
         } else if case .ksBrightness(_, let target) = action, let date = telemetry.brightnessReceived,
                   date > sent, telemetry.headlightBrightness == target {
             confirmedSetting("Luminosité confirmée à \(target) %.")
+        } else if case .begodeLamp(let device, let on) = action, let page = telemetry.begodeSettings,
+                  page.received > sent, page.deviceType == device, page.lightMode == (on ? 1 : 0) {
+            confirmedSetting(on ? "Phare allumé selon la roue." : "Phare éteint selon la roue.")
+        } else if case .ksVoice(let on, let mode) = action, let state = telemetry.ksHeadlight,
+                  state.received > sent, state.mode == mode, state.voiceByte == (on ? 0 : 1) {
+            confirmedSetting("Annonces vocales confirmées par la roue. Phare inchangé.")
         } else if case .ksHeadlight(let target, let voice) = action, let state = telemetry.ksHeadlight,
            state.received > sent, state.mode == target, state.voiceByte == voice {
             confirmedSetting("Phare confirmé par la roue. Annonces vocales inchangées.")
@@ -759,6 +784,8 @@ final class WheelManager: NSObject {
                 (proto as? KingsongProtocol)?.requestBrightness()
                 return
             }
+            if case .begodeLamp = action { return }
+            if case .ksVoice = action { return }
             if case .ksHeadlight = action { return }
             if case .headlight = action, showsV2Controls { return }
             (proto as? InMotionV2Protocol)?.refreshSettings()
