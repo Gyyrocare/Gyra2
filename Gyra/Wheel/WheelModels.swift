@@ -243,6 +243,22 @@ struct Telemetry: Equatable {
     var packTemperatures: [Int: [Double]] = [:]
     var packCurrentMagnitude: [Int: Double] = [:]
     var packCurrentDate: Date?
+    // No unit is assumed for NOSFET thermal samples. Do not mix them into
+    // temperature histories, warnings or calculated pack health.
+    var nosfetRawProbes: [Int: [Int]] = [:]
+
+    var nosfetSeries: Int? {
+        guard let code = firmwareCode, (501...504).contains(code / 1000),
+              let identity = VeteranProtocol.identity(code), identity.model == controllerModel else { return nil }
+        return identity.cells
+    }
+
+    var nosfetPackDifference: Double? {
+        guard let count = nosfetSeries, let a = bms[0], let b = bms[1],
+              a.count == count, b.count == count, let first = cellDates[0], let second = cellDates[1],
+              abs(first.timeIntervalSince(second)) <= 10 else { return nil }
+        return abs(a.reduce(0, +) - b.reduce(0, +))
+    }
     var speedAlarms: [Int] = []
     var controllerModel: String?
     var firmwareCode: Int?
@@ -284,7 +300,7 @@ struct Telemetry: Equatable {
             packStatus[id] = nil; packCycles[id] = nil; packInfoDates[id] = nil
         }
         for id in temperatureDates.filter({ stale($0.value) }).keys {
-            packTemperatures[id] = nil; temperatureDates[id] = nil
+            packTemperatures[id] = nil; nosfetRawProbes[id] = nil; temperatureDates[id] = nil
         }
     }
 

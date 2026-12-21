@@ -31,17 +31,61 @@ struct PackReceptionView: View {
     }
 }
 
+struct NosfetPackOverview: View {
+    let t: Telemetry
+
+    var body: some View {
+        if let count = t.nosfetSeries {
+            VStack(alignment: .leading, spacing: 10) {
+                Label("BMS · \(count)S par pack", systemImage: "battery.100").font(.headline)
+                ForEach(0..<2, id: \.self) { pack in
+                    let side = pack == 0 ? "Gauche" : "Droite"
+                    let values = t.bms[pack] ?? []
+                    VStack(alignment: .leading, spacing: 4) {
+                        HStack {
+                            Text(side).bold()
+                            Spacer()
+                            if values.count == count {
+                                Text(nf(values.reduce(0, +), 2) + " V").monospacedDigit()
+                            } else {
+                                Text("Cellules en attente").foregroundStyle(Theme.fg2)
+                            }
+                        }
+                        if let amps = t.packCurrentMagnitude[pack] {
+                            LabeledContent("Courant absolu", value: nf(amps, 2) + " A")
+                        }
+                        if let probes = t.nosfetRawProbes[pack] {
+                            DisclosureGroup("Sondes · unité à confirmer") {
+                                Text("Valeurs brutes, exclues des alertes de température.")
+                                Text(probes.map { String($0) }.joined(separator: " · ")).monospacedDigit()
+                            }.font(.caption)
+                        }
+                    }
+                    if pack == 0 { Divider() }
+                }
+                if let difference = t.nosfetPackDifference {
+                    LabeledContent("Écart entre les deux packs", value: nf(difference, 3) + " V")
+                } else if t.bms.count == 2 {
+                    Text("Relevés trop éloignés pour comparer les packs.").font(.caption).foregroundStyle(Theme.fg2)
+                }
+            }.font(.subheadline).padding(14).pane()
+        }
+    }
+}
+
 struct PackComparison: View {
     let t: Telemetry
     var body: some View {
-        let keys = Set(t.bms.keys).union(t.packCycles.keys).union(t.packTemperatures.keys).union(t.packCurrentMagnitude.keys).sorted()
+        let currentKeys = t.nosfetSeries == nil ? Set(t.packCurrentMagnitude.keys) : Set<Int>()
+        let keys = Set(t.bms.keys).union(t.packCycles.keys).union(t.packTemperatures.keys).union(currentKeys).sorted()
+        NosfetPackOverview(t: t)
         PackReceptionView(t: t)
         if !keys.isEmpty {
             VStack(alignment: .leading, spacing: 8) {
                 ForEach(keys, id: \.self) { key in
                     let cells = (t.bms[key] ?? []).filter { $0 > 0 }
                     HStack {
-                        Text("Pack \(key + 1)").font(.headline)
+                        Text(t.nosfetSeries == nil ? "Pack \(key + 1)" : (key == 0 ? "Pack gauche" : "Pack droit")).font(.headline)
                         Spacer()
                         if let stamp = t.cellDates[key] {
                             Text(stamp, style: .time).font(.caption.monospacedDigit()).foregroundStyle(Theme.fg2)
@@ -56,7 +100,7 @@ struct PackComparison: View {
                         LabeledContent("Écart", value: "\(nf((high - low) * 1000)) mV")
                     }
                     if let n = t.packCycles[key] { LabeledContent("Cycles", value: String(n)) }
-                    if let amps = t.packCurrentMagnitude[key] {
+                    if t.nosfetSeries == nil, let amps = t.packCurrentMagnitude[key] {
                         LabeledContent("Courant absolu", value: nf(amps, 2) + " A")
                     }
                     if let sensors = t.packTemperatures[key], let maxTemp = sensors.max() {

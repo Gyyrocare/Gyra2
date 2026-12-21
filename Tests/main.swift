@@ -1057,6 +1057,10 @@ do {
     check(sample.packReception.isEmpty, "Xeno progress clears")
     let original = sample
     check(original.cellPacks == 2 && original.cellVoltages.count == 60, "two Xeno packs")
+    check(abs((original.nosfetPackDifference ?? 0) - 1.05) < 0.00001, "compare two 30S voltage sums")
+    var asynchronous = original
+    asynchronous.cellDates[1] = original.cellDates[0]!.addingTimeInterval(11)
+    check(asynchronous.nosfetPackDifference == nil, "no comparison of unrelated readings")
     receive(1,3642)
     check(sample.bms == original.bms && sample.cellDates == original.cellDates, "hold both complete packs during refresh")
     check(abs((sample.maximumCellGap ?? 0) - 71) < 0.001, "do not replace 71 mV with pack B gap")
@@ -1368,4 +1372,58 @@ do {
         let readOnly = try inspect(profile, [change])
         check(readOnly.isEmpty, "no inferred third-party control on read-only profile")
     }
+}
+
+do {
+    for (code, series) in [(501001,36),(502001,30),(503001,30),(504005,30)] {
+        let decoder = VeteranProtocol(brand: .nosfet)
+        var sample = Telemetry()
+        var bytes = [UInt8](repeating: 0, count: 87)
+        bytes.replaceSubrange(0..<4, with: [220,90,92,83])
+        bytes[4] = 45
+        bytes[28] = UInt8(truncatingIfNeeded: code >> 8)
+        bytes[29] = UInt8(truncatingIfNeeded: code)
+        bytes[30] = UInt8(truncatingIfNeeded: code >> 16)
+        func receive(_ page: UInt8) {
+            bytes[46] = page
+            seal(&bytes)
+            _ = decoder.feed(Data(bytes), into: &sample, cells: series)
+        }
+        bytes[69] = 255; bytes[70] = 156; bytes[72] = 150
+        receive(4)
+        check(sample.nosfetSeries == series && sample.packCurrentMagnitude == [0:1,1:1.5], "NOSFET independent currents")
+        check(sample.current == 0 && sample.nosfetPackDifference == nil, "no inferred traction current or pack voltage")
+        bytes[48] = 235
+        receive(3)
+        bytes[48] = 222
+        receive(7)
+        check(sample.nosfetRawProbes[0]?.first == 235 && sample.nosfetRawProbes[1]?.first == 222, "separate probe readings")
+        check(sample.packTemperatures.isEmpty, "no unverified thermal units in alerts")
+        bytes[47] = 128; bytes[48] = 0
+        receive(7)
+        check(sample.nosfetRawProbes[1] == nil && sample.nosfetRawProbes[0]?.count == 6, "invalid probe isolation")
+        sample.expirePacks(at: Date().addingTimeInterval(61))
+        check(sample.nosfetRawProbes.isEmpty && sample.packCurrentMagnitude.isEmpty, "expire NOSFET sensors")
+    }
+}
+
+do {
+    func recordedPack(_ delay: Int) throws -> Telemetry {
+        var b = [UInt8](repeating: 0, count: 87)
+        b.replaceSubrange(0..<4, with: [220,90,92,83])
+        let code = 504005
+        b[4] = 45; b[28] = UInt8(truncatingIfNeeded: code >> 8)
+        b[29] = UInt8(truncatingIfNeeded: code); b[30] = UInt8(truncatingIfNeeded: code >> 16)
+        for k in 0..<15 { b[53 + k*2] = 14; b[54 + k*2] = 16 }
+        var frames: [BLERecording.Frame] = []
+        for i in 1...2 {
+            b[46] = UInt8(i)
+            seal(&b)
+            frames.append(.init(t: i == 1 ? 0 : delay, d: "<", hex: b.map { String(format: "%02X", $0) }.joined(separator: " ")))
+        }
+        return try BLERecording(profile: .nosfet, name: "test", cells: 30, frames: frames).replay().0
+    }
+    let complete = try recordedPack(9900)
+    let late = try recordedPack(11000)
+    check(complete.bms[0]?.count == 30 && late.bms.isEmpty && late.packReception[0]?.issue == .timeout, "NOSFET recorded pack timing")
 }

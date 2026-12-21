@@ -247,6 +247,7 @@ final class VeteranProtocol: WheelProtocol {
     private var cycles: [Int: PackCycle] = [:]
     // Only the offline recording reader installs this observer.
     var onRecordedPage: ((Bytes) -> Void)?
+    var recordedPackTime: Date?
     var hasPartialPage: Bool { !buf.isEmpty }
 
     func feed(_ data: Data, into t: inout Telemetry, cells: Int) -> Bool {
@@ -278,6 +279,7 @@ final class VeteranProtocol: WheelProtocol {
                 t.packCurrentMagnitude.removeAll()
                 t.packCurrentDate = nil
                 t.packTemperatures.removeAll()
+                t.nosfetRawProbes.removeAll()
                 t.temperatureDates.removeAll()
                 t.bms.removeAll()
                 t.cellDates.removeAll()
@@ -328,8 +330,9 @@ final class VeteranProtocol: WheelProtocol {
             t.currentEstimated = true
             t.current = t.phaseCurrent * t.pwm / 100
             onRecordedPage?(f)
-            readPackSensors(f, into: &t)
-            readCells(f, total: total, into: &t)
+            let packTime = recordedPackTime ?? Date()
+            readPackSensors(f, into: &t, now: packTime)
+            readCells(f, total: total, into: &t, now: packTime)
             t.sampleReceived = true
             t.timestamp = .now
             stats.decoded += 1; updated = true
@@ -337,11 +340,11 @@ final class VeteranProtocol: WheelProtocol {
         return updated
     }
 
-    // LeaperKim 1.4.8. The two pack currents have no direction in the
-    // manufacturer's display. Never substitute them for signed traction current.
-    private func readPackSensors(_ f: Bytes, into t: inout Telemetry) {
-        guard brand == .leaperkim, let code = t.firmwareCode, [50, 60, 70].contains(code / 100),
-              t.voltage > 0, f.count >= 63 else { return }
+    // These are absolute pack readings, separate from signed traction current.
+    private func readPackSensors(_ f: Bytes, into t: inout Telemetry, now: Date) {
+        guard let code = t.firmwareCode, t.voltage > 0, f.count >= 63 else { return }
+        let nosfet = brand == .nosfet && t.nosfetSeries != nil
+        guard nosfet || (brand == .leaperkim && [50, 60, 70].contains(code / 100)) else { return }
         switch f[46] {
         case 0, 4:
             guard f.count >= 77 else { return }
@@ -352,17 +355,24 @@ final class VeteranProtocol: WheelProtocol {
                     t.packCurrentMagnitude[pack] = Double(abs(raw)) / 100
                 }
             }
-            t.packCurrentDate = t.packCurrentMagnitude.isEmpty ? nil : .now
+            t.packCurrentDate = t.packCurrentMagnitude.isEmpty ? nil : now
         case 3, 7:
             let pack = Int(f[46]) / 4
             let raw = (0..<6).map { f.s16be(47 + 2 * $0) }
+            if nosfet {
+                let usable = raw.contains(where: { $0 != 0 }) &&
+                    raw.allSatisfy { $0 != -32768 && $0 != 32767 }
+                t.nosfetRawProbes[pack] = usable ? raw : nil
+                t.temperatureDates[pack] = usable ? now : nil
+                return
+            }
             guard raw.contains(where: { $0 != 0 }), raw.allSatisfy({ (-5000...12500).contains($0) }) else {
                 t.packTemperatures[pack] = nil
                 t.temperatureDates[pack] = nil
                 return
             }
             t.packTemperatures[pack] = raw.map { Double($0) / 100 }
-            t.temperatureDates[pack] = .now
+            t.temperatureDates[pack] = now
         default: break
         }
     }
@@ -370,13 +380,12 @@ final class VeteranProtocol: WheelProtocol {
     /// Trames longues (BMS intelligent, vérifié sur Nosfet NF8550) : l’octet 46 donne la page.
     /// Pages 1/2 et 5/6 à partir de 53, pages 3/7 à partir de 59.
     /// Priorité au modèle. Le repli à l’octet 52 reste à confirmer selon le firmware.
-    private func readCells(_ f: Bytes, total: Int, into t: inout Telemetry) {
+    private func readCells(_ f: Bytes, total: Int, into t: inout Telemetry, now: Date) {
         guard total >= 51 else { return }
         let page = Int(f[46])
         guard [1, 2, 3, 5, 6, 7].contains(page) else { return }
         let pack = page / 4
         let part = page % 4
-        let now = Date()
         let knownCount = Self.identity(t.firmwareCode ?? 0)?.cells
         if let n = knownCount, (part - 1) * 15 >= n { return }
         if part == 1 {

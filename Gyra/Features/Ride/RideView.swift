@@ -961,8 +961,7 @@ private struct NosfetDetails: View {
             VStack(spacing: 8) {
                 LabeledContent("Tension mesurée", value: nf(t.voltage, 2) + " V")
                 LabeledContent("Courant de phase", value: nf(t.phaseCurrent, 1) + " A")
-                if t.bms.isEmpty && t.packReception.isEmpty { Text("En attente des cellules…") }
-                else { PackComparison(t: t) }
+                PackComparison(t: t)
                 NavigationLink { CellsView() } label: { Label("Détail des cellules", systemImage: "battery.75percent") }
             }.font(.footnote).padding(.top, 8)
         }

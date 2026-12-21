@@ -125,6 +125,23 @@ struct BLEFiles: View {
                 if t.sampleReceived { message += " • \(nf(t.voltage, 2)) V • \(nf(t.speed, 1)) km/h" }
                 if let model = t.controllerModel { message += "\n" + model + " · " + (t.firmwareVersion ?? "—") }
                 if let report = reading.settingsReport { message += "\n" + report }
+                if reading.profile == .nosfet, let count = t.nosfetSeries {
+                    message += "\nBMS · \(count)S par pack"
+                    for pack in 0...1 {
+                        let side = pack == 0 ? "Gauche" : "Droite"
+                        if let cells = t.bms[pack], cells.count == count {
+                            message += "\n\(side) · \(nf(cells.reduce(0, +), 2)) V"
+                        } else {
+                            message += "\n\(side) · relevé incomplet ou absent"
+                        }
+                        if let amps = t.packCurrentMagnitude[pack] {
+                            message += " · \(nf(amps, 2)) A en valeur absolue"
+                        }
+                    }
+                    if let delta = t.nosfetPackDifference {
+                        message += "\nÉcart entre packs · \(nf(delta, 3)) V"
+                    }
+                }
                 if let angle = t.pedalTiltDegrees {
                     message += "\nInclinaison reçue · " + nf(angle, 2) + "°"
                 }

@@ -307,6 +307,7 @@ struct CellsView: View {
             LargeTitle(title: L("cells.title"), subtitle: L("cells.lead"))
             CellJournal(wheelID: app.currentWheel.id).id(app.currentWheel.id)
             if app.isConnected && !app.wheel.stale {
+                NosfetPackOverview(t: app.telemetry)
                 PackReceptionView(t: app.telemetry)
             }
             if app.wheel.stale || !app.isConnected {
@@ -316,7 +317,8 @@ struct CellsView: View {
                     let values = app.telemetry.bms[id] ?? []
                     if let low = values.min(), let high = values.max() {
                         VStack(alignment: .leading, spacing: 8) {
-                            Text("Pack \(id + 1) • \(values.count)S • Σ \(nf(values.reduce(0, +), 2)) V").font(.headline)
+                            let side = app.telemetry.nosfetSeries == nil ? "Pack \(id + 1)" : (id == 0 ? "Pack gauche" : "Pack droit")
+                            Text("\(side) • \(values.count)S • Σ \(nf(values.reduce(0, +), 2)) V").font(.headline)
                             Text("\(nf(low, 3)) – \(nf(high, 3)) V • Δ \(nf((high - low) * 1000)) mV")
                             if let stamp = app.telemetry.cellDates[id] {
                                 Text("Relevé complet · " + stamp.formatted(date: .omitted, time: .standard))
@@ -325,14 +327,14 @@ struct CellsView: View {
                             LazyVGrid(columns: [GridItem(.adaptive(minimum: 88))]) {
                                 ForEach(values.indices, id: \.self) { i in
                                     Text("\(i + 1) · \(nf(values[i], 3)) V").font(.caption.monospacedDigit())
-                                        .foregroundStyle(values[i] == low ? Theme.warn : Theme.fg2)
+                                        .foregroundStyle(low != high && values[i] == low ? Theme.warn : Theme.fg2)
                                 }
                             }
                         }.padding(16).pane()
                     }
                 }
             } else if cells.isEmpty {
-                if app.telemetry.packReception.isEmpty {
+                if app.telemetry.packReception.isEmpty && app.telemetry.nosfetSeries == nil {
                     infoCard(icon: "info.circle", tone: .neutral, title: L("cells.none"), body: L("cells.noneB"))
                 }
             } else {

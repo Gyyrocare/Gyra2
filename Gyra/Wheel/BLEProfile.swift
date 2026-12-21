@@ -360,9 +360,14 @@ struct BLERecording: Codable {
             } else {
                 if let veteran = decoder as? VeteranProtocol {
                     audit.family = selected
+                    if selected == .nosfet {
+                        t.expirePacks(at: time)
+                        veteran.recordedPackTime = time
+                    }
                     veteran.onRecordedPage = { audit.page($0, time: frame.t) }
                     _ = veteran.feed(Data(pending), into: &t, cells: cells)
                     veteran.onRecordedPage = nil
+                    veteran.recordedPackTime = nil
                 } else {
                     _ = decoder.feed(Data(pending), into: &t, cells: cells)
                 }
@@ -371,6 +376,7 @@ struct BLERecording: Codable {
             pending.removeAll()
         }
         guard let decoder else { throw Failure.unknown }
+        if selected == .nosfet { t.expirePacks(at: Date(timeIntervalSinceReferenceDate: Double(last) / 1000)) }
         let v2 = decoder as? InMotionV2Protocol
         let usable = !audit.excluded && decoder.stats.rejected == 0 && decoder.stats.checksumErrors == 0
         settings.finish()
