@@ -124,7 +124,7 @@ struct BLEFiles: View {
                 message = "\(stats.decoded) décodées, \(stats.rejected) rejetées"
                 if t.sampleReceived { message += " • \(nf(t.voltage, 2)) V • \(nf(t.speed, 1)) km/h" }
                 if let model = t.controllerModel { message += "\n" + model + " · " + (t.firmwareVersion ?? "—") }
-                if let report = reading.tiltReport { message += "\n" + report }
+                if let report = reading.settingsReport { message += "\n" + report }
                 if let angle = t.pedalTiltDegrees {
                     message += "\nInclinaison reçue · " + nf(angle, 2) + "°"
                 }

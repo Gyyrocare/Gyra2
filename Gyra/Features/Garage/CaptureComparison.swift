@@ -124,17 +124,30 @@ struct ControllerReadings {
 }
 
 extension BLERecording.Reading {
-    var tiltReport: String? {
-        guard profile == .nosfet else { return nil }
+    var settingsReport: String? {
+        var lines: [String] = []
         if let match = tiltEvidence {
             let from = nf(Double(match.originalHundredths) / 100, 2)
             let to = nf(Double(match.targetTenths) / 10, 1)
-            return "Firmware \(match.firmware) · \(from)° → \(to)° · deux lectures concordantes en \(match.delayMS) ms. Ce constat ne débloque aucune commande."
+            lines.append("Firmware \(match.firmware) · \(from)° → \(to)° · deux lectures concordantes en \(match.delayMS) ms.")
+        } else if tiltWriteSeen && observations.isEmpty {
+            lines.append("Inclinaison non vérifiée. Il faut une seule écriture encadrée de lectures à l’arrêt sur le même firmware.")
         }
-        if tiltWriteSeen {
-            return "Inclinaison non vérifiée. Il faut une seule écriture encadrée de lectures à l’arrêt sur le même firmware."
+        if !observations.isEmpty {
+            let count = observations.filter { $0.delayMS != nil }.count
+            lines.append("Réglages reconnus · \(count)/\(observations.count) suivis d’une valeur concordante")
+            if observations.count > 8 { lines.append("Huit dernières commandes") }
+            for item in observations.suffix(8) {
+                let detail = item.delayMS.map { "valeur relue après \($0) ms" } ?? "retour non vérifié"
+                lines.append(item.title + " · " + detail)
+            }
         }
-        return "Lecture seule. Cette capture ne contient aucune écriture de réglage."
+        if profile == .vesc || profile == .ninebotLegacy {
+            return "Télémétrie seule. Gyra ne vérifie pas les écritures de réglages de ce protocole."
+        }
+        if lines.isEmpty { return "Aucune commande de réglage reconnue dans cet extrait." }
+        lines.append("Analyse hors ligne. Aucune commande envoyée ni débloquée.")
+        return lines.joined(separator: "\n")
     }
 }
 
@@ -156,7 +169,7 @@ struct CaptureComparison: View {
                                       p6Settings: reading.p6, vSettings: reading.modern).rows(archive: true)
             rows = fields
             reference = ControllerReference(rows: fields)
-            let report = reading.tiltReport.map { "\n" + $0 } ?? ""
+            let report = reading.settingsReport.map { "\n" + $0 } ?? ""
             quality = "\(reading.stats.decoded) décodées · \(reading.stats.rejected) rejetées · \(reading.stats.checksumErrors) erreurs de contrôle" + report
         }
     }

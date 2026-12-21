@@ -1287,6 +1287,24 @@ do {
     let second = angleFrame(300, -50)
     let match = try evidence([before, command, first, second])
     check(match?.targetTenths == -5 && match?.delayMS == 220 && match?.firmware == 504005, "offline tilt correspondence")
+    for code in [4001, 5001, 6006, 6007, 7001, 7002, 8001, 9001, 10001, 501001, 502001, 503001, 504005] {
+        let modern = [6007,7002,8001,9001,10001].contains(code)
+        var newBytes: [UInt8] = [76,100,65,112,16,1,0,128,128,128,128,251,0,0,0,0]
+        seal(&newBytes)
+        let modernHex = newBytes.map { String(format: "%02X", $0) }.joined(separator: " ")
+        let profile: BLEProfile = code > 500000 ? .nosfet : .veteran
+        func trace(_ value: String) throws -> BLERecording.Reading {
+            let tx = Frame(t: 80, d: ">", hex: value)
+            let frames = [angleFrame(0, 0, code: code), tx, angleFrame(200, -50, code: code), angleFrame(300, -50, code: code)]
+            return try BLERecording(profile: profile, name: "test", cells: 30, frames: frames).inspect()
+        }
+        let accepted = try trace(modern ? modernHex : command.hex)
+        check(accepted.tiltEvidence?.firmware == code, "tilt trace firmware selection")
+        let wrong = try trace(modern ? command.hex : modernHex)
+        check(wrong.tiltEvidence == nil, "reject different tilt channel")
+        let pair = try trace(command.hex + " " + modernHex)
+        check((pair.tiltEvidence != nil) == (profile == .veteran && code != 4001), "combined LeaperKim frames")
+    }
     let broken = Frame(t: 80, d: ">", hex: String(command.hex.dropLast()) + "9")
     for rows in [[before, first, second], [before, broken, first, second], [before, command, first],
                  [before, command, command, first, second], [before, command, first, angleFrame(300, -50, code: 504006)],
@@ -1295,5 +1313,59 @@ do {
                  [before, command, first, angleFrame(15000, -50)]] {
         let rejected = try evidence(rows)
         check(rejected == nil, "inconclusive recording")
+    }
+}
+
+do {
+    typealias Event = BLERecording.Frame
+    func event(_ time: Int, _ data: Data, tx: Bool = false) -> Event {
+        Event(t: time, d: tx ? ">" : "<", hex: data.map { String(format: "%02X", $0) }.joined(separator: " "))
+    }
+    func inspect(_ profile: BLEProfile, _ frames: [Event], name: String = "test") throws -> [BLERecording.SettingObservation] {
+        try BLERecording(profile: profile, name: name, cells: 24, frames: frames).inspect().observations
+    }
+    var off = response
+    off[79] = 0; off[77] = 0
+    var on = off
+    on[77] = 2
+    let change = event(100, Data([170,170,20,4,96,80,1,1,32]), tx: true)
+    let start = event(0, statusPacket(off))
+    let matched = try inspect(.inMotionV2, [start, change, event(250, statusPacket(on))], name: "P6-1234")
+    check(matched.first?.delayMS == 150, "P6 recorded lamp readback")
+    for end in [event(250, statusPacket(off)), event(14000, statusPacket(on))] {
+        let missing = try inspect(.inMotionV2, [start, change, end], name: "P6-1234")
+        check(missing.count == 1 && missing[0].delayMS == nil, "P6 missing or overdue readback")
+    }
+    var legacyOff = slowBody
+    legacyOff[96] = 0
+    let sum = legacyOff.dropLast().reduce(UInt8(0), &+)
+    legacyOff[legacyOff.count - 1] = sum
+    var payload: [UInt8] = [170,170]
+    for b in legacyOff {
+        if [170,85,165].contains(b) { payload.append(165) }
+        payload.append(b)
+    }
+    payload += [85,85]
+    let legacyEvents = [event(0, Data(wire)), event(50, Data(slowWire)),
+        event(70, Data(lampOff.prefix(19)), tx: true), event(80, Data(lampOff.suffix(2)), tx: true), event(125, Data(payload))]
+    let legacy = try inspect(.inMotionV1, legacyEvents, name: "V10F")
+    check(legacy.first?.delayMS == 45, "legacy fragmented lamp write")
+    var bg = gw
+    bg[18] = 4; bg[19] = 24; bg[17] = 9
+    let first = event(0, Data(bg))
+    bg[15] = 1
+    let lights = try inspect(.gotway, [first, event(60, Data([81]), tx: true), event(111, Data(bg))])
+    check(lights.first?.delayMS == 51, "Begode recorded lamp")
+    var state = ksFrame(0xB9)
+    state[10] = 18
+    var ksEvents = [event(0, ksMotion), event(50, ksMotion), event(100, ksFrame(0xBB, Array("KS-S22-234".utf8))),
+                    event(130, state), event(150, ksFrame(0x73, [18,1]), tx: true)]
+    state[11] = 1
+    ksEvents.append(event(240, state))
+    let ks = try inspect(.kingsong, ksEvents)
+    check(ks.first?.delayMS == 90, "KingSong voice preserves lamp in capture")
+    for profile in [BLEProfile.vesc, .ninebotLegacy] {
+        let readOnly = try inspect(profile, [change])
+        check(readOnly.isEmpty, "no inferred third-party control on read-only profile")
     }
 }

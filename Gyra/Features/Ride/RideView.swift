@@ -1145,6 +1145,52 @@ private struct KSPaletteEditor: View {
     }
 }
 
+private struct SessionSettingsReport: View {
+    @Environment(AppState.self) private var app
+    @State private var summary = ""
+    @State private var busy = false
+    @State private var captured: Date?
+
+    var body: some View {
+        DisclosureGroup("Vérifier les commandes de cette session") {
+            VStack(alignment: .leading, spacing: 10) {
+                Text("Analyse locale des 1 000 derniers échanges Bluetooth de Gyra. Les actions effectuées dans une autre application ne figurent pas dans cette session.")
+                    .foregroundStyle(Theme.fg2)
+                Button {
+                    let wheel = app.wheel
+                    guard wheel.physicalConnection, !wheel.stale, wheel.telemetry.speed == 0 else { return }
+                    let recording = wheel.snapshot()
+                    let connection = wheel.connectionID
+                    let instant = Date()
+                    busy = true
+                    Task {
+                        defer { busy = false }
+                        do {
+                            let reading = try await Task.detached(priority: .userInitiated) {
+                                try recording.inspect()
+                            }.value
+                            guard wheel.connectionID == connection, wheel.physicalConnection else { return }
+                            captured = instant
+                            summary = "\(reading.stats.decoded) trames décodées · \(reading.stats.rejected) rejetées\n"
+                                + (reading.settingsReport ?? "")
+                        } catch {
+                            captured = nil
+                            summary = "Capture inexploitable. Attends de nouvelles données avant de réessayer."
+                        }
+                    }
+                } label: {
+                    if busy { ProgressView() }
+                    else { Label(captured == nil ? "Analyser la session" : "Actualiser le bilan", systemImage: "checklist") }
+                }.disabled(busy || app.wheel.lightingBusy)
+                if let captured {
+                    LabeledContent("Bilan à") { Text(captured, style: .time) }
+                }
+                if !summary.isEmpty { Text(summary).textSelection(.enabled) }
+            }.font(.footnote).padding(.top, 8)
+        }.padding(16).pane()
+    }
+}
+
 struct WheelSetup: View {
     @Environment(AppState.self) private var app
     let id: UUID
@@ -1176,7 +1222,10 @@ struct WheelSetup: View {
                     } else {
                         Text("Lecture seule • Bridage non appliqué par Gyra").font(.caption.bold()).foregroundStyle(Theme.warn)
                     }
-                if w.telemetry.speed == 0 { RideThresholds() }
+                if w.telemetry.speed == 0 {
+                    SessionSettingsReport().id(w.connectionID)
+                    RideThresholds()
+                }
                 if !w.telemetry.bms.isEmpty || !w.telemetry.packReception.isEmpty { PackComparison(t: w.telemetry) }
             } else {
                 Text("Connecte cette roue et attends des données récentes.").padding().pane()
