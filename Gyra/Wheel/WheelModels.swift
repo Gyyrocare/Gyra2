@@ -773,6 +773,15 @@ struct RideEnergy {
     var consumption: Double? { coveredKm >= 0.1 ? net / coveredKm : nil }
     var coverage: Double { km > 0 ? coveredKm * 100 / km : 0 }
 
+    // Keep the planned terrain and weather allowance. Only sustained excess
+    // consumption can raise the forecast, without credit for a downhill start.
+    func routeRate(planned: Double) -> Double {
+        guard coveredKm >= 1, coverage >= 90, !estimated,
+              let observed = consumption, observed.isFinite, observed > planned else { return planned }
+        let weight = min(0.75, coveredKm / 4)
+        return planned + (observed - planned) * weight
+    }
+
     mutating func update(_ t: Telemetry, currentAvailable: Bool, marginAvailable: Bool) {
         defer { previous = t.timestamp }
         guard let previous else { return }

@@ -16,3 +16,9 @@ Recherche de journaux Bluetooth dans les téléchargements et les sorties locale
 - Graphiques des cellules par pack avec repérage de tous les minima. Échelle commune pour des packs de même taille dont les relevés sont espacés de dix secondes au maximum. Cette fenêtre reprend celle de la comparaison NOSFET.
 - Les packs qui transmettent seulement un état, des cycles ou des températures restent visibles. Les mesures KingSong figurent dans les réglages. Le BMS NOSFET reste sous Batterie et alimentation pour éviter le doublon.
 - Vérification syntaxique des cinq fichiers Swift réussie. Six assertions ajoutées au banc Swift pour les relevés décalés, incomplets et expirés. Exécution du banc et contrôle visuel iOS en attente, aucun compilateur Swift local.
+
+## Prévision de batterie à destination
+
+Le suivi repart de zéro pour chaque itinéraire. Après 1 km mesuré avec au moins 90 % de couverture, la surconsommation augmente progressivement le coût prévu au kilomètre. La pondération atteint 75 % à 3 km afin de conserver une part du plan météo et relief. La récupération en descente ne réduit pas le coût prévu. Ces seuils sont des choix à évaluer en roulant. Les courants estimés restent exclus de cet ajustement.
+
+Contrôles effectués sur la formule indépendante en Python, six scénarios et 3 050 combinaisons. Syntaxe des quatre fichiers Swift vérifiée. Six assertions Swift ajoutées, à exécuter avec le banc Swift. Aucun essai GPS réel.

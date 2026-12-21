@@ -45,6 +45,9 @@ struct RideView: View {
                             if let v {
                                 Text(L("rg.banner", ["n": p.name, "p": nf(max(0, v))])).font(.subheadline.weight(.semibold))
                                 if let left = app.rangeRemaining { Text("≈ \(nf(left, 1)) km restants").font(.caption) }
+                                if let rate = app.rangeRate, rate > p.whPerKm {
+                                    Text("Prévision ajustée · \(nf(rate, 1)) Wh/km").font(.caption)
+                                }
                                 if v < p.warningPercent, let c = p.charger, (p.chargerAlong ?? -1) >= app.rangeAlong {
                                     Text(L("rg.charge", ["n": c.name])).font(.caption).foregroundStyle(Theme.warn)
                                 }
@@ -1374,7 +1377,12 @@ private struct RideEnergyPanel: View {
             HStack {
                 Label("Session", systemImage: "bolt.circle")
                 Spacer()
-                Text(e.consumption.map { "≈ \(nf($0, 1)) Wh/km" } ?? "\(nf(e.km, 2)) km").monospacedDigit()
+                if let rate = e.consumption, e.coverage >= 90 {
+                    let prefix = rate < 0 ? "Récup. " : ""
+                    Text(prefix + (e.estimated ? "≈ " : "") + nf(abs(rate), 1) + " Wh/km").monospacedDigit()
+                } else {
+                    Text("\(nf(e.km, 2)) km").monospacedDigit()
+                }
             }
         }.padding(16).pane()
     }
@@ -1397,7 +1405,7 @@ private struct ExtendedStat: View {
         case 8:
             StatCell(label: "Courant", value: t.hasCurrent(app.wheel.profile) ? (t.currentEstimated ? "≈ " : "") + nf(t.current, 1) : "—", unit: "A", sub: "Batterie")
         case 9:
-            StatCell(label: "Conso.", value: ride.consumption.map { approx + nf($0, 1) } ?? "—", unit: "Wh/km", sub: "Moyenne nette")
+            StatCell(label: ride.net < 0 ? "Récup." : "Conso.", value: ride.coverage >= 90 ? (ride.consumption.map { approx + nf(abs($0), 1) } ?? "—") : "—", unit: "Wh/km", sub: "Moyenne nette")
         case 10:
             StatCell(label: "Récup.", value: ride.coveredKm > 0 ? approx + nf(ride.recovered, 1) : "—", unit: "Wh", sub: "Freinage")
         case 11:

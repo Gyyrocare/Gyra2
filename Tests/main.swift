@@ -880,6 +880,25 @@ do {
     check(restored.capacityChosen == true && restored.batteryModelID == "Apex", "pack persistence")
 }
 do {
+    func predictedRate(_ amps: Double, seconds: Int, missing: Int = 0, estimated: Bool = false) -> Double {
+        var route = RideEnergy()
+        var sample = Telemetry()
+        sample.speed = 36
+        sample.voltage = 100
+        sample.current = amps
+        sample.currentEstimated = estimated
+        for second in 0...seconds {
+            sample.timestamp = Date(timeIntervalSinceReferenceDate: Double(second))
+            route.update(sample, currentAvailable: second > missing, marginAvailable: false)
+        }
+        return route.routeRate(planned: 20)
+    }
+    check(predictedRate(14.4, seconds: 70) == 20, "short run retains plan")
+    check(abs(predictedRate(14.4, seconds: 200) - 30) < 0.001, "blend measured route consumption")
+    check(abs(predictedRate(14.4, seconds: 400) - 35) < 0.001, "retain terrain allowance")
+    check(predictedRate(-7.2, seconds: 200) == 20, "downhill cannot extend forecast")
+    check(predictedRate(14.4, seconds: 200, missing: 40) == 20, "poor coverage retains plan")
+    check(predictedRate(14.4, seconds: 200, estimated: true) == 20, "estimated current retains plan")
     var energy = RideEnergy()
     var t = Telemetry()
     t.speed = 36

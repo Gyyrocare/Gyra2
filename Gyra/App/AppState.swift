@@ -96,6 +96,8 @@ final class AppState: GyraIntentHandling {
     private(set) var guidingName: String?
     /// Prévision d’autonomie suivie en roulant : destination et pourcentage prévu à l’arrivée.
     private(set) var rangeWatch: RangePlan?
+    @ObservationIgnored private var routeEnergy = RideEnergy()
+    private(set) var rangeRate: Double?
     /// Tracé GPX reçu d’une autre appli (Komoot…), en attente d’import.
     var incomingGPX: IncomingGPX?
     /// Dernier tracé importé : la carte propose de l’enregistrer pour la communauté ou d’en faire une sortie.
@@ -424,6 +426,10 @@ final class AppState: GyraIntentHandling {
         w.cells = wheel.cells
         rideEnergy.update(t, currentAvailable: t.hasCurrent(wheel.profile),
                           marginAvailable: t.hasPWM(wheel.profile) && wheel.profile != .inMotionV1)
+        if rangeWatch != nil {
+            routeEnergy.update(t, currentAvailable: t.hasCurrent(wheel.profile) && !t.currentEstimated,
+                               marginAvailable: false)
+        }
         location.tick(wheelSpeed: t.speed)
         checkGPS(t)
         battery.ingest(t, wheel: w, measured: t.hasCurrent(wheel.profile) && !t.currentEstimated && rangeConfigured)
@@ -1729,6 +1735,8 @@ final class AppState: GyraIntentHandling {
         rangeArrival = nil
         rangeAlong = 0
         rangeRemaining = nil
+        routeEnergy = RideEnergy()
+        rangeRate = nil
         rangeWatch = plan
         rangeSaid = nil
         rangeLoop?.cancel()
@@ -1746,7 +1754,9 @@ final class AppState: GyraIntentHandling {
                         self.voice.say(L("rg.arrived"), speed: self.telemetry.speed)
                         self.stopRangeWatch(); return
                     }
-                    let arrival = min(100, pct - left * p.whPerKm / max(1, self.battery.capacityWh) * 100)
+                    let rate = self.routeEnergy.routeRate(planned: p.whPerKm)
+                    self.rangeRate = rate
+                    let arrival = min(100, pct - left * rate / max(1, self.battery.capacityWh) * 100)
                     self.rangeArrival = arrival
                     // Annonce au départ, puis à chaque palier de 10 %.
                     let bucket = Int((arrival / 10).rounded(.down))
@@ -1757,6 +1767,7 @@ final class AppState: GyraIntentHandling {
                                        speed: self.telemetry.speed)
                     }
                 } else {
+                    self.rangeRate = nil
                     self.rangeArrival = nil
                     self.rangeRemaining = nil
                 }
@@ -1767,6 +1778,8 @@ final class AppState: GyraIntentHandling {
 
     func stopRangeWatch() {
         rangeLoop?.cancel(); rangeLoop = nil
+        routeEnergy = RideEnergy()
+        rangeRate = nil
         rangeWatch = nil; rangeArrival = nil; rangeRemaining = nil; rangeAlong = 0
     }
 
