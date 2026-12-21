@@ -48,6 +48,23 @@ class Trace(unittest.TestCase):
             self.assertEqual(rows[0]["relu_deg"], -0.5)
             self.assertEqual(rows[0]["delai_ms"], 40)
 
+    def test_firmware_variants(self):
+        def modern(target):
+            data = b"LdAp" + bytes([16, 1, 0, 128, 128, 128, 128, target])
+            return data + struct.pack(">I", zlib.crc32(data))
+
+        new = modern(251)
+        for code in (3001,4001,5001,6006,6007,7001,7002,8001,9001,10001,504005):
+            def inspect(packet):
+                return analyze(io.BytesIO(START + acl(0, page(0, code)) + acl(10, packet, 0)
+                    + acl(20, page(-50, code)) + acl(30, page(-50, code))))
+            expected = code in (6007,7002,8001,9001,10001)
+            self.assertEqual(inspect(new if expected else WRITE)[0]["relu_deg"], -0.5)
+            self.assertEqual(inspect(WRITE if expected else new), [])
+            self.assertEqual(bool(inspect(WRITE + new)), code not in (4001,504005))
+            self.assertEqual(inspect(WRITE + modern(250)), [])
+            self.assertEqual(inspect(WRITE + new[:-1] + bytes([new[-1] ^ 1])), [])
+
     def test_incomplete(self):
         for event in (acl(70, page(-50, moving=True)), acl(70, page(-50, 504006)),
                       acl(70, page(-50), handle=13), acl(70, page(-50), link=2),

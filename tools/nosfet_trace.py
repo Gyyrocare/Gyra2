@@ -1,4 +1,4 @@
-"""Local, read-only NOSFET pedal-angle comparison for Android H4 btsnoop files.
+"""Local, read-only NOSFET and LeaperKim pedal-angle comparison for Android H4 btsnoop files.
 
 No radio access. Only the model, firmware, angle values and relative times
 leave this process. A match never authorizes or generates a controller write.
@@ -9,7 +9,9 @@ import struct
 import zlib
 from collections import deque
 
-MODELS = {501: "Apex", 502: "Aero", 503: "Aeon", 504: "Xeno"}
+MODELS = {3: "Sherman S", 4: "Patton", 5: "Lynx", 6: "Sherman L",
+          7: "Patton S", 8: "Oryx", 9: "Lynx S", 10: "Sherman P",
+          501: "Apex", 502: "Aero", 503: "Aeon", 504: "Xeno"}
 SYNC = b"\xdc\x5a\x5c"
 
 
@@ -61,18 +63,30 @@ class Wheel:
         stamp, code, angle = old
         if not 0 < at - stamp <= 3_000_000:
             return None
-        if len(payload) != 16 or payload[:4] not in (b"LkAp", b"LdAp"):
-            return None
-        if not valid_crc(payload) or payload[4:6] != bytes([16, 1]):
-            return None
-        if payload[6] != (128 if payload[1] == 107 else 0) or payload[7:11] != b"\x80"*4:
+        series, revision = code // 1000, code % 100
+        modern = (8 <= series <= 10 or (series == 7 and revision > 1)
+                  or (series == 6 and revision > 6))
+
+        def valid(packet, new):
+            header = b"LdAp" if new else b"LkAp"
+            fields = bytes([16, 1, 0 if new else 128, 128, 128, 128, 128])
+            return len(packet) == 16 and packet.startswith(header + fields) and valid_crc(packet)
+
+        if len(payload) == 32 and 3 <= series <= 10 and series != 4:
+            if not (valid(payload[:16], False) and valid(payload[16:], True)
+                    and payload[11] == payload[27]):
+                return None
+            variant = "LkAp+LdAp"
+        elif valid(payload, modern):
+            variant = "LdAp" if modern else "LkAp"
+        else:
             return None
         target = int.from_bytes(payload[11:12], "big", signed=True)
         if abs(target) > 80 or angle == target * 10:
             return None
         self.report = dict(modele=MODELS[code // 1000], firmware=code,
                            avant_deg=angle / 100, demande_deg=target / 10,
-                           variante="LkAp" if payload[1] == 107 else "LdAp",
+                           variante=variant,
                            etat="deux relectures concordantes manquantes")
         self.pending = (at, code, angle, target * 10, None)
         return self.report
