@@ -5,3 +5,7 @@
 - Le garage conserve la date, le modèle et le type de version. Les anciennes références restent visibles sans comparaison automatique.
 - Cinq tests Python réussis sur données synthétiques. Syntaxe des cinq fichiers Swift vérifiée. Aucune compilation iOS ni exécution des tests Swift. Aucun essai physique.
 - Blocage Xeno 504005. Aucune trace exploitable de la modification officielle avec relecture dans les fichiers fournis. L’écriture reste désactivée. Le firmware reste installé par le constructeur.
+
+## Retour sur le blocage Xeno 504005
+
+Recherche de journaux Bluetooth dans les téléchargements et les sorties locales, puis dans les archives NOSFET Android 2.0, Nouveau dossier et EUC. Aucun fichier de capture HCI ou PCAP identifiable par son nom. Les essais synthétiques vérifient le lecteur de traces. Pour valider le réglage, il manque une observation réelle sur ce firmware avec la valeur initiale, la commande officielle et deux relectures concordantes à l’arrêt. Aucune commande envoyée.
