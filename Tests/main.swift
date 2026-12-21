@@ -1549,7 +1549,7 @@ do {
 }
 
 do {
-    for (code, series) in [(501001,36),(502001,30),(503001,30),(504005,30)] {
+    for (code, series) in [(501001,36),(502001,30),(503001,36),(504005,30)] {
         let decoder = VeteranProtocol(brand: .nosfet)
         var sample = Telemetry()
         var bytes = [UInt8](repeating: 0, count: 87)
@@ -1621,10 +1621,10 @@ do {
         let empty = snapshot()
         check(empty.nosfetLowSpeed == nil && empty.voltageCorrectionPercent == nil && empty.chargeLimitV == nil, "NOSFET unavailable settings")
         f[59] = 251; f[60] = 1
-        f[64] = code == 501001 ? 62 : 60
-        f[65] = code == 501001 ? 145 : 120
+        f[64] = [501001,503001].contains(code) ? 62 : 60
+        f[65] = [501001,503001].contains(code) ? 145 : 120
         let full = snapshot()
-        check(full.chargeLimitV == (code == 501001 ? 151.2 : 126.0), "model-specific NOSFET charge base")
+        check(full.chargeLimitV == ([501001,503001].contains(code) ? 151.2 : 126.0), "model-specific NOSFET charge base")
         check(full.voltageCorrectionPercent == -0.5 && full.nosfetLowSpeed == true, "signed voltage correction and low-speed flag")
         f[64] += 1; f[60] = 2; f[59] = 16
         let invalid = snapshot()
