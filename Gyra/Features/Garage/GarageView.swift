@@ -1,6 +1,7 @@
 import Charts
 import SwiftData
 import SwiftUI
+import UserNotifications
 
 struct GarageView: View {
     @Environment(AppState.self) private var app
@@ -331,7 +332,8 @@ struct ChargeView: View {
     var body: some View {
         ScreenScroll {
             LargeTitle(title: L("chg.assistant"), subtitle: L("chg.lead"))
-            if app.telemetry.isCharging { ChargeCard() } else {
+            ChargeReminder(wheel: app.currentWheel).id(app.currentWheel.id)
+            if app.isConnected && !app.wheel.stale && app.telemetry.isCharging && app.rangeConfigured { ChargeCard() } else {
                 infoCard(icon: "powerplug", tone: .neutral, title: L("chg.notNow"), body: L("chg.notNowB"))
             }
             VStack(alignment: .leading, spacing: 8) {
@@ -517,6 +519,7 @@ private struct RideLimitEditor: View {
                     Stepper("Vitesse à ce niveau · \(limits.lowSpeed) km/h", value: value(\.lowSpeed), in: 0...70, step: 5)
                     Text("Après 5 secondes sous le seuil en roulant.").font(.caption)
                 }
+                AdditionalRideLimits().id(app.currentWheel.id)
                 Stepper("Courant prolongé · \(limits.sustainedAmps) A", value: value(\.sustainedAmps), in: 0...120, step: 5)
                 if limits.sustainedAmps > 0 {
                     Stepper("Pendant \(limits.duration) s", value: value(\.duration), in: 2...30)
@@ -613,5 +616,127 @@ private struct CellReadingDetail: View {
                 }.font(.caption.monospacedDigit())
             }
         }
+    }
+}
+
+private struct ChargeReminder: View {
+    let wheel: KnownWheel
+    @State private var minutes = 60
+    @State private var deadline: Date?
+    @State private var busy = false
+    @State private var failed = false
+    private var key: String { "gyra.charge.reminder." + wheel.id.uuidString }
+
+    private func schedule() async {
+        busy = true
+        defer { busy = false }
+        let center = UNUserNotificationCenter.current()
+        do {
+            guard try await center.requestAuthorization(options: [.alert, .sound]) else { failed = true; return }
+            let content = UNMutableNotificationContent()
+            content.title = "Vérifie la charge · " + wheel.displayName
+            content.body = "Le délai choisi est écoulé. Gyra ne coupe pas le chargeur."
+            content.sound = .default
+            let seconds = TimeInterval(minutes * 60)
+            let trigger = UNTimeIntervalNotificationTrigger(timeInterval: seconds, repeats: false)
+            try await center.add(UNNotificationRequest(identifier: key, content: content, trigger: trigger))
+            let end = Date().addingTimeInterval(seconds)
+            UserDefaults.standard.set(end, forKey: key)
+            deadline = end
+            failed = false
+        } catch { failed = true }
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Label("Rappel de charge", systemImage: "timer").font(.headline)
+            Text("Notification sur cet iPhone, même après déconnexion. Ce rappel ne coupe pas le chargeur.").font(.footnote)
+            TimelineView(.periodic(from: .now, by: 1)) { context in
+                if let deadline, deadline > context.date {
+                    HStack {
+                        Text(deadline, style: .timer).monospacedDigit()
+                        Button("Annuler") {
+                            UNUserNotificationCenter.current().removePendingNotificationRequests(withIdentifiers: [key])
+                            UserDefaults.standard.removeObject(forKey: key)
+                            self.deadline = nil
+                        }
+                    }
+                } else {
+                    Stepper("Durée · \(minutes / 60) h \(minutes % 60) min", value: $minutes, in: 15...1440, step: 15)
+                    Button("Programmer le rappel") { Task { await schedule() } }.buttonStyle(.gyraSecondary)
+                }
+            }.disabled(busy)
+            if failed { Text("Rappel indisponible. Vérifie les autorisations de notification.").foregroundStyle(Theme.warn) }
+        }.padding(16).pane()
+        .onAppear { deadline = UserDefaults.standard.object(forKey: key) as? Date }
+    }
+}
+
+private struct AdditionalRideLimits: View {
+    @Environment(AppState.self) private var app
+    @State private var floorText = ""
+    @State private var ceilingText = ""
+    @State private var saved = false
+
+    private func binding(_ index: Int, _ path: WritableKeyPath<BatterySpeedBand, Int>) -> Binding<Int> {
+        Binding(get: {
+            let bands = app.currentWheel.rideLimits?.extraBands ?? []
+            return bands.indices.contains(index) ? bands[index][keyPath: path] : 0
+        }, set: { v in
+            var limits = app.currentWheel.rideLimits ?? RideLimits()
+            var bands = limits.extraBands ?? []
+            while bands.count <= index { bands.append(BatterySpeedBand()) }
+            bands[index][keyPath: path] = v
+            limits.extraBands = bands
+            app.setRideLimits(limits)
+        })
+    }
+
+    private func volts(_ text: String) -> Double? {
+        if text.isEmpty { return 0 }
+        guard let value = Double(text.replacingOccurrences(of: ",", with: ".")),
+              value.isFinite, (0...300).contains(value) else { return nil }
+        return value
+    }
+
+    private var valid: Bool {
+        guard let a = volts(floorText), let b = volts(ceilingText) else { return false }
+        return a == 0 || b == 0 || a < b
+    }
+
+    var body: some View {
+        DisclosureGroup("Deux paliers supplémentaires") {
+            ForEach(0..<2, id: \.self) { i in
+                let level = binding(i, \.percent)
+                let speed = binding(i, \.speed)
+                VStack(alignment: .leading) {
+                    Stepper("Palier \(i + 2) · \(level.wrappedValue) %", value: level, in: 0...100, step: 5)
+                    Stepper("Vitesse · \(speed.wrappedValue) km/h", value: speed, in: 0...70, step: 5)
+                }.padding(.vertical, 6)
+            }
+            Text("Après 5 s de roulage sous le niveau choisi, le plus bas des deux seuils actifs s’applique. Le premier palier reste indépendant.").font(.caption)
+        }
+        DisclosureGroup("Alertes de tension du pack") {
+            VStack(alignment: .leading, spacing: 10) {
+                Text("Valeurs personnelles en volts pour le pack entier. Seuil franchi pendant 2 s. Un champ vide désactive l’alerte.").font(.caption)
+                TextField("Seuil bas (V)", text: $floorText).keyboardType(.decimalPad).textFieldStyle(.roundedBorder)
+                TextField("Seuil haut (V)", text: $ceilingText).keyboardType(.decimalPad).textFieldStyle(.roundedBorder)
+                if !valid { Text("Saisis de 0 à 300 V avec le seuil bas inférieur au seuil haut.").foregroundStyle(Theme.warn) }
+                Button(saved ? "Seuils enregistrés" : "Enregistrer les seuils") {
+                    var limits = app.currentWheel.rideLimits ?? RideLimits()
+                    limits.voltageFloor = volts(floorText)
+                    limits.voltageCeiling = volts(ceilingText)
+                    app.setRideLimits(limits)
+                    saved = true
+                }.disabled(!valid)
+            }.padding(.top, 8)
+        }
+        .onAppear {
+            let limits = app.currentWheel.rideLimits
+            if let v = limits?.voltageFloor, v > 0 { floorText = String(v) }
+            if let v = limits?.voltageCeiling, v > 0 { ceilingText = String(v) }
+        }
+        .onChange(of: floorText) { _, _ in saved = false }
+        .onChange(of: ceilingText) { _, _ in saved = false }
     }
 }

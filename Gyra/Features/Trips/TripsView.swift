@@ -28,6 +28,9 @@ struct TripsView: View {
                         }
                     }
                 }
+                NavigationLink { JournalView() } label: {
+                    Label(app.journal.active == nil ? "Journal de roue CSV" : "Journal actif · \(app.journal.count) mesures", systemImage: "waveform.path.ecg")
+                }
                 TripRecordingControls()
                 tripList
             } else { incidentList }

@@ -898,3 +898,36 @@ do {
     t.bms[0] = [4, 4, 4]
     check(CellReading(t, now: stamp)?.relativeChange(pack: 0, from: base) == nil, "different pack sizes")
 }
+
+do {
+    let old = Data(#"{"lowPercent":20,"lowSpeed":10,"duration":5,"sustainedAmps":0}"#.utf8)
+    let migrated = try JSONDecoder().decode(RideLimits.self, from: old)
+    check(migrated.extraBands == nil && migrated.voltageCeiling == nil && migrated.lowSpeed == 10, "older warning settings")
+    var cfg = RideLimits()
+    cfg.voltageFloor = 70
+    cfg.voltageCeiling = 84
+    cfg.extraBands = [.init(percent: 50, speed: 25), .init(percent: 20, speed: 15)]
+    var state = RideAdvisories()
+    func sampleAt(_ n: Int, _ voltage: Double?, _ speed: Double = 0) -> [RideAdvisories.Event] {
+        state.update(cfg, at: Date(timeIntervalSince1970: Double(n)), percent: 18, speed: speed, amps: nil, voltage: voltage)
+    }
+    check(sampleAt(0, 69).isEmpty && sampleAt(1, nil).isEmpty && sampleAt(2, 69).isEmpty, "no alarm across missing voltage")
+    check(sampleAt(3, 69).isEmpty && sampleAt(4, 69) == [.voltageLow] && sampleAt(5, 69).isEmpty, "low voltage once")
+    check(sampleAt(6, 85).isEmpty && sampleAt(10, 85).isEmpty && sampleAt(11, 85).isEmpty, "voltage gap resets duration")
+    check(sampleAt(12, 85) == [.voltageHigh], "upper threshold")
+    for i in 13...17 { check(sampleAt(i, 78, 20).isEmpty, "speed tier wait") }
+    check(sampleAt(18, 78, 20) == [.band(15)] && sampleAt(19, 78, 20).isEmpty, "lowest applicable tier once")
+}
+do {
+    var packet = Telemetry()
+    packet.voltage = 80
+    packet.current = -2
+    packet.pwm = 30
+    packet.speed = 0
+    let row = JournalRow.encode(packet, wheel: wheelA, profile: .inMotionV1, percent: 50, range: 20, series: 20)
+    let columns = row.components(separatedBy: ",")
+    check(columns.count == 17 && JournalRow.header.components(separatedBy: ",").count == 17, "CSV stable columns")
+    check(columns[6].isEmpty && columns[14] == "1.0" && columns[5] == "-160.0", "CSV hides unmeasured PWM and shows charging")
+    let missing = JournalRow.encode(packet, wheel: wheelA, profile: .gotway, percent: nil, range: nil, series: nil).components(separatedBy: ",")
+    check([3,4,5,6,8,9,14,15,16].allSatisfy { missing[$0].isEmpty }, "CSV no fabricated missing measurements")
+}

@@ -591,11 +591,26 @@ struct RideLimits: Codable, Hashable {
     var lowSpeed = 0
     var sustainedAmps = 0
     var duration = 5
+    var extraBands: [BatterySpeedBand]?
+    var voltageFloor: Double?
+    var voltageCeiling: Double?
 }
 
-/// Les trois avertissements sont locaux, indépendants des alarmes constructeur.
+struct BatterySpeedBand: Codable, Hashable {
+    var percent = 0
+    var speed = 0
+}
+
+/// Les avertissements sont locaux, indépendants des alarmes constructeur.
 struct RideAdvisories {
-    enum Event { case low, speed, current }
+    enum Event: Equatable { case low, speed, current, voltageLow, voltageHigh, band(Int) }
+    private var lowVoltage = false
+    private var highVoltage = false
+    private var lowVoltageSince: Date?
+    private var highVoltageSince: Date?
+    private var bandSince: Date?
+    private var bandLimit: Int?
+    private var bandWarned = false
     private var low = false
     private var fast = false
     private var high = false
@@ -603,13 +618,50 @@ struct RideAdvisories {
     private var since: Date?
     private var lowSince: Date?
 
-    mutating func update(_ limits: RideLimits, at now: Date, percent: Double?, speed: Double, amps: Double?) -> [Event] {
+    mutating func update(_ limits: RideLimits, at now: Date, percent: Double?, speed: Double, amps: Double?, voltage: Double? = nil) -> [Event] {
         var events: [Event] = []
         if let previous, !(0..<2).contains(now.timeIntervalSince(previous)) {
             since = nil
             lowSince = nil
+            lowVoltageSince = nil
+            highVoltageSince = nil
+            bandSince = nil
         }
         previous = now
+        if let v = voltage, v > 0, v.isFinite {
+            if let floor = limits.voltageFloor, floor > 0, v <= floor {
+                if lowVoltageSince == nil { lowVoltageSince = now }
+                if !lowVoltage, let lowVoltageSince, now.timeIntervalSince(lowVoltageSince) >= 2 {
+                    lowVoltage = true
+                    events.append(.voltageLow)
+                }
+            } else {
+                lowVoltageSince = nil
+                if v >= (limits.voltageFloor ?? 0) + 0.5 { lowVoltage = false }
+            }
+            if let ceiling = limits.voltageCeiling, ceiling > 0, v >= ceiling {
+                if highVoltageSince == nil { highVoltageSince = now }
+                if !highVoltage, let highVoltageSince, now.timeIntervalSince(highVoltageSince) >= 2 {
+                    highVoltage = true
+                    events.append(.voltageHigh)
+                }
+            } else {
+                highVoltageSince = nil
+                if v <= (limits.voltageCeiling ?? 0) - 0.5 { highVoltage = false }
+            }
+        } else { lowVoltageSince = nil; highVoltageSince = nil }
+        let limit: Int? = percent.flatMap { level in
+            limits.extraBands?.filter { $0.speed > 0 && $0.percent > 0 && level <= Double($0.percent) }.map(\.speed).min()
+        }
+        if limit != bandLimit { bandLimit = limit; bandSince = nil; bandWarned = false }
+        if let limit, speed >= 1 {
+            if bandSince == nil { bandSince = now }
+            if speed <= Double(limit - 2) { bandWarned = false }
+            if !bandWarned, speed >= Double(limit), let bandSince, now.timeIntervalSince(bandSince) >= 5 {
+                bandWarned = true
+                events.append(.band(limit))
+            }
+        } else { bandSince = nil; bandWarned = false }
         if let percent, limits.lowPercent > 0 {
             let threshold = Double(limits.lowPercent)
             if percent <= threshold && speed >= 1 {
@@ -623,7 +675,7 @@ struct RideAdvisories {
                 if percent >= threshold + 3 { low = false }
             }
             if low, limits.lowSpeed > 0, speed >= Double(limits.lowSpeed) {
-                if !fast { events.append(.speed) }
+                if !fast, !events.contains(.band(limits.lowSpeed)) { events.append(.speed) }
                 fast = true
             } else if !low || speed < Double(limits.lowSpeed - 2) { fast = false }
         } else { lowSince = nil; low = false; fast = false }
@@ -669,5 +721,22 @@ struct CellReading: Codable, Identifiable {
         guard let a = other.packs[pack], let b = packs[pack], a.count == b.count, !a.isEmpty else { return nil }
         let meanShift = (b.reduce(0, +) - a.reduce(0, +)) / Double(a.count)
         return a.indices.map { (b[$0] - a[$0] - meanShift) * 1000 }
+    }
+}
+
+enum JournalRow {
+    static let header = "utc_epoch_s,speed_kmh,voltage_v,current_a,current_estimated,power_w,pwm_pct,controller_c,battery_pct,range_km,cell_low_v,cell_high_v,cell_gap_mv,pack_peak_c,charging,series,capacity_wh\n"
+    static func encode(_ t: Telemetry, wheel: KnownWheel, profile: BLEProfile?, percent: Double?, range: Double?, series: Int?) -> String {
+        let now = t.timestamp
+        let available = t.hasCurrent(profile)
+        let charging = available && !t.currentEstimated && t.isCharging
+        let cells = t.cellVoltages.filter { $0 > 0 }
+        var values: [Double?] = [now.timeIntervalSince1970, t.speed, t.voltage, available ? t.current : nil]
+        values += [available ? (t.currentEstimated ? 1.0 : 0.0) : nil, available ? t.power : nil,
+                   t.hasPWM(profile) && profile != .inMotionV1 ? t.pwm : nil, t.temperature, percent, range]
+        values += [cells.min(), cells.max(), t.maximumCellGap, t.packTemperatures.values.flatMap { $0 }.max()]
+        values += [available && !t.currentEstimated ? (charging ? 1.0 : 0.0) : nil,
+                   series.map { Double($0) }, range != nil ? wheel.capacityWh : nil]
+        return values.map { v in v.flatMap { $0.isFinite ? String($0) : nil } ?? "" }.joined(separator: ",")
     }
 }

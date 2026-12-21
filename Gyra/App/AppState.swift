@@ -61,6 +61,7 @@ final class AppState: GyraIntentHandling {
         lastSpokenMinute = 0
     }
     let recorder = TripRecorder()
+    let journal = RideJournal()
     let fall = FallDetector()
     let emergency = EmergencyService()
     let sound = SoundEngine()
@@ -170,6 +171,9 @@ final class AppState: GyraIntentHandling {
     @ObservationIgnored private var lastTelemetry: (Date, Double)?
     @ObservationIgnored private var lastSpokenKm = 0
     @ObservationIgnored private var lastSpokenMinute = 0
+    @ObservationIgnored private var nextPhoneCheck = Date.distantPast
+    @ObservationIgnored private var phoneWarned = false
+    @ObservationIgnored private var enabledPhoneMonitor = false
     @ObservationIgnored private var beepTimer = Date.distantPast
     @ObservationIgnored private var tripCloser: Task<Void, Never>?
     @ObservationIgnored private var home = GoingHome()
@@ -403,6 +407,11 @@ final class AppState: GyraIntentHandling {
             }
         }
         rangeKm = rangeConfigured ? battery.rangeKm(temperature: weatherReport?.temperature ?? 15, extraKg: settings.carriedWeightKg, rain: rainSoon) : 0
+        if wheel.physicalConnection, wheel.deviceID == w.id {
+            journal.sample(t, wheel: w, profile: wheel.profile,
+                           percent: seriesConfirmed || t.reportedBatteryPercent != nil ? truePercent : nil,
+                           range: rangeConfigured ? rangeKm : nil, series: seriesConfirmed ? wheel.cells : nil)
+        }
         helmetConnected = AVAudioSession.sharedInstance().currentRoute.outputs.contains { $0.portName.uppercased().contains("X1") }
 
         // Bridage
@@ -430,6 +439,7 @@ final class AppState: GyraIntentHandling {
 
         sound.updateEngine(speed: t.speed)
         alarms(t)
+        checkPhone(t)
         autoLight()
         proximityLock()
         if pendingSoftPedals, t.speed < 1 { pendingSoftPedals = false; setPedals(.soft) }
@@ -549,6 +559,32 @@ final class AppState: GyraIntentHandling {
         advisories = RideAdvisories()
     }
 
+    private func phonePercent() -> Int? {
+        let device = UIDevice.current
+        if !device.isBatteryMonitoringEnabled {
+            device.isBatteryMonitoringEnabled = true
+            enabledPhoneMonitor = true
+        }
+        let level = device.batteryLevel
+        return level >= 0 ? Int((level * 100).rounded()) : nil
+    }
+
+    private func checkPhone(_ t: Telemetry) {
+        guard wheel.physicalConnection, t.timestamp >= nextPhoneCheck else { return }
+        nextPhoneCheck = t.timestamp.addingTimeInterval(30)
+        let threshold = UserDefaults.standard.integer(forKey: "ride.phoneThreshold")
+        guard threshold > 0 else { phoneWarned = false; return }
+        guard let level = phonePercent() else { return }
+        if level >= threshold + 5 { phoneWarned = false }
+        if level <= threshold, !phoneWarned, UIDevice.current.batteryState == .unplugged {
+            phoneWarned = true
+            let title = "Batterie de l’iPhone · \(level) %"
+            toast(.warn, "iphone", title, "Pense à recharger ton téléphone.")
+            Notifier.post(title, "Pense à recharger ton téléphone.")
+            if settings.voiceOn { voice.say(title, speed: t.speed, urgent: true) }
+        }
+    }
+
     private func announceRide(_ t: Telemetry, prefs: UserDefaults) {
         var parts: [String] = []
         if settings.voiceSpeed { parts.append(L("say.speed", ["v": nf(t.speed)])) }
@@ -576,7 +612,28 @@ final class AppState: GyraIntentHandling {
         if prefs.bool(forKey: "ride.voiceBMS"), let hot = t.packTemperatures.values.flatMap({ $0 }).max() {
             parts.append("Batterie \(nf(hot)) degrés")
         }
+        if prefs.bool(forKey: "ride.voicePhone"), let level = phonePercent() {
+            parts.append("iPhone \(level) pour cent")
+        }
+        if prefs.bool(forKey: "ride.voiceClock") { parts.append("Il est " + clockString(.now)) }
+        if prefs.bool(forKey: "ride.voiceTop") { parts.append("Pointe \(nf(rideEnergy.maxSpeed)) kilomètres heure") }
+        if prefs.bool(forKey: "ride.voiceController"), t.temperature != 0 {
+            parts.append("Contrôleur \(nf(t.temperature)) degrés")
+        }
+        if prefs.bool(forKey: "ride.voiceCurrent"), t.hasCurrent(wheel.profile), !t.currentEstimated {
+            parts.append("\(nf(t.current, 1)) ampères")
+        }
+        if prefs.bool(forKey: "ride.voiceNet"), rideEnergy.coveredKm > 0, rideEnergy.coverage >= 90 {
+            parts.append("Bilan net estimé \(nf(rideEnergy.net)) wattheures")
+        }
+        if prefs.bool(forKey: "ride.voiceWeather"), let weather = weatherReport {
+            parts.append("Extérieur \(nf(weather.temperature)) degrés")
+        }
+        if prefs.bool(forKey: "ride.voiceArrival"), let arrival = rangeArrival, rangeConfigured {
+            parts.append("À destination environ \(nf(max(0, arrival))) pour cent")
+        }
         if prefs.bool(forKey: "ride.voiceRecording") {
+            if journal.active != nil { parts.append("Journal de roue actif") }
             parts.append(recorder.paused ? "Trajet en pause" : (recorder.isRecording ? "Trajet en cours" : "Trajet non enregistré"))
         }
         if !parts.isEmpty { voice.say(parts.joined(separator: ". "), speed: t.speed) }
@@ -587,9 +644,12 @@ final class AppState: GyraIntentHandling {
             let measured = t.hasCurrent(wheel.profile) && !t.currentEstimated
             let pct: Double? = (seriesConfirmed && t.voltage > 0) || t.reportedBatteryPercent != nil ? truePercent : nil
             let events = advisories.update(limits, at: t.timestamp, percent: pct, speed: t.speed,
-                                           amps: measured ? t.current : nil)
+                                           amps: measured ? t.current : nil, voltage: t.voltage)
             for event in events {
                 switch event {
+                case .voltageLow: announceThreshold("Tension basse · \(nf(t.voltage, 1)) V", "Seuil Gyra atteint pendant 2 s.")
+                case .voltageHigh: announceThreshold("Tension haute · \(nf(t.voltage, 1)) V", "Seuil Gyra atteint pendant 2 s.")
+                case .band(let limit): announceThreshold("Vitesse · \(limit) km/h", "Batterie à \(nf(truePercent)) %")
                 case .low: announceThreshold("Batterie faible · \(nf(truePercent)) %", "Seuil Gyra de \(limits.lowPercent) %")
                 case .speed: announceThreshold("Vitesse sur batterie faible", "Seuil Gyra de \(limits.lowSpeed) km/h")
                 case .current: announceThreshold("Courant prolongé", "Au moins \(limits.sustainedAmps) A pendant \(limits.duration) s")
@@ -952,6 +1012,7 @@ final class AppState: GyraIntentHandling {
         if let saved = currentWheel.lastProfile, let preset = RideProfile(rawValue: saved) {
             settings.profile = preset
         } else { settings.profile = .city }
+        if !settings.demoMode { journal.connected(d.id) }
         lastPackIdentity = nil
         if !settings.demoMode, currentWheel.detectedPack == nil,
            let pack = BatteryProfile.find(brand, d.name) ?? (brand == .inmotion && WheelManualAction.matches(d.name) ? BatteryProfile.find(brand, "P6") : nil) {
@@ -974,6 +1035,12 @@ final class AppState: GyraIntentHandling {
     }
 
     private func disconnected() {
+        nextPhoneCheck = .distantPast
+        if enabledPhoneMonitor {
+            UIDevice.current.isBatteryMonitoringEnabled = false
+            enabledPhoneMonitor = false
+        }
+        journal.stop()
         if rangeConfigured, battery.hasObservedConsumption,
            let i = settings.knownWheels.firstIndex(where: { $0.id == currentWheel.id }) {
             settings.knownWheels[i].learnedWhPerKm = battery.whPerKm
@@ -1024,6 +1091,7 @@ final class AppState: GyraIntentHandling {
 
     /// L’app va être fermée : on enregistre le trajet en cours plutôt que de le perdre.
     func appWillTerminate() {
+        journal.stop()
         monitor.finish()
         tripCloser?.cancel()
         recorder.interrupt()

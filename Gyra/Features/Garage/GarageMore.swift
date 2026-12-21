@@ -582,6 +582,7 @@ private struct RideVoiceOptions: View {
                 Toggle("Température maximale des packs", isOn: $bms)
                 Toggle("État de l’enregistrement", isOn: $recording)
             }
+            ExtraRideSpeech()
             Toggle("Distance parcourue", isOn: $distance)
             Toggle("Vitesse moyenne en mouvement", isOn: $average)
             Toggle("Consommation moyenne", isOn: $energy)
@@ -589,5 +590,33 @@ private struct RideVoiceOptions: View {
             Text("Avec les annonces vocales activées. Les alarmes restent indépendantes de cet intervalle.")
                 .font(.footnote).foregroundStyle(Theme.fg2)
         }.padding(16).pane()
+    }
+}
+
+private struct ExtraRideSpeech: View {
+    @AppStorage("ride.voicePhone") private var phone = false
+    @AppStorage("ride.voiceClock") private var clock = false
+    @AppStorage("ride.voiceTop") private var top = false
+    @AppStorage("ride.voiceController") private var controller = false
+    @AppStorage("ride.voiceCurrent") private var amps = false
+    @AppStorage("ride.voiceNet") private var net = false
+    @AppStorage("ride.voiceWeather") private var weather = false
+    @AppStorage("ride.voiceArrival") private var arrival = false
+    @AppStorage("ride.phoneThreshold") private var threshold = 0
+
+    var body: some View {
+        DisclosureGroup("Téléphone et navigation") {
+            Toggle("Heure", isOn: $clock)
+            Toggle("Batterie de l’iPhone", isOn: $phone)
+            Toggle("Température extérieure", isOn: $weather)
+            Toggle("Batterie prévue à destination", isOn: $arrival)
+            Toggle("Vitesse de pointe", isOn: $top)
+            Toggle("Température du contrôleur", isOn: $controller)
+            Toggle("Courant mesuré", isOn: $amps)
+            Toggle("Bilan net en Wh", isOn: $net)
+            Stepper(threshold == 0 ? "Alerte iPhone désactivée" : "Alerte iPhone · \(threshold) %",
+                    value: $threshold, in: 0...50, step: 5)
+            Text("Le seuil iPhone active aussi une notification pendant la connexion, même si les annonces vocales sont coupées.").font(.caption)
+        }
     }
 }
