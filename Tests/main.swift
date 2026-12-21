@@ -1100,3 +1100,26 @@ do {
     check(!lamp.permitted(ride, since: nil, at: instant), "faulted headlight")
     print("PASS rolling headlight and stationary-only settings")
 }
+
+do {
+    let id = UUID()
+    for (code, name) in [(501001,"Apex"), (502002,"Aero"), (503003,"Aeon"), (504005,"Xeno")] {
+        var t = Telemetry()
+        t.controllerModel = name; t.firmwareCode = code
+        t.tiltReceived = instant; t.pedalTiltDegrees = -1.25
+        t.voltage = 120; t.sampleReceived = true; t.timestamp = instant
+        let first = NosfetAngleReading(t, device: id, now: instant)!
+        check(first.model == name && first.angle == -1.25 && first.canRecord, "NOSFET angle reference")
+        check(NosfetAngleReading(t, device: UUID(), now: instant)?.storageKey != first.storageKey, "distinct devices")
+        t.firmwareCode = code + 1
+        check(NosfetAngleReading(t, device: id, now: instant)?.storageKey != first.storageKey, "distinct firmware")
+        t.speed = 8
+        check(NosfetAngleReading(t, device: id, now: instant)?.canRecord == false, "no moving reference")
+        check(NosfetAngleReading(t, device: id, now: instant.addingTimeInterval(16))?.angle == nil, "expire stale angle")
+        let lamp = WheelManualAction.veteran(code,.lamp(true))
+        check(lamp.permitted(t, since: nil, at: instant), "rolling headlights on all NOSFET families")
+        t.controllerModel = "unknown"
+        check(NosfetAngleReading(t, device: id, now: instant) == nil, "reject identity mismatch")
+    }
+    print("PASS NOSFET 501-504 references")
+}

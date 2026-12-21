@@ -841,10 +841,47 @@ private struct P6ExteriorPanel: View {
     }
 }
 
+private struct NosfetAngleGuide: View {
+    let reading: NosfetAngleReading
+    @AppStorage private var saved: String
+
+    init(reading: NosfetAngleReading) {
+        self.reading = reading
+        _saved = AppStorage(wrappedValue: "", reading.storageKey)
+    }
+
+    var body: some View {
+        DisclosureGroup("Inclinaison · " + reading.model) {
+            VStack(alignment: .leading, spacing: 10) {
+                Text("Gyra lit l’angle avant/arrière. Mémorise la valeur, règle la roue à l’arrêt puis reconnecte-la pour comparer.")
+                if reading.model == "Xeno" {
+                    Text("Sur l’écran de la Xeno, maintiens ◀ jusqu’au bip. Sélectionne ANG avec ▲ et ▼, puis maintiens ◀ jusqu’au bip. Ajuste avec ▲ et ▼ et valide par un appui court sur ◀ dans le menu.")
+                    Text("CAL sert au calibrage du gyroscope.").foregroundStyle(Theme.warn)
+                    if let url = URL(string: "https://device.report/m/e45ff714a1d194428d22dc32435b4135b95da9d4cc6bbb2ce96016b67403c556_optim.pdf#page=11") {
+                        Link("Manuel Xeno · pages 11 et 12", destination: url)
+                    }
+                }
+                let parts = saved.split(separator: "|")
+                if parts.count == 2, let original = Double(parts[0]), let marked = Double(parts[1]) {
+                    LabeledContent("Référence", value: nf(original, 2) + "°")
+                    if let stamp = reading.stamp, stamp.timeIntervalSince1970 > marked, let angle = reading.angle {
+                        LabeledContent("Variation mesurée", value: nf(angle - original, 2) + "°")
+                    } else { Text("En attente d’une nouvelle lecture…") }
+                }
+                Button(saved.isEmpty ? "Mémoriser l’angle" : "Actualiser la référence") {
+                    if reading.canRecord, let value = reading.angle {
+                        saved = String(value) + "|" + String(Date().timeIntervalSince1970)
+                    }
+                }.buttonStyle(.bordered).disabled(!reading.canRecord)
+                Text("La référence est propre à cette roue et à cette version du firmware.").foregroundStyle(Theme.fg2)
+            }.padding(.top, 6).font(.footnote)
+        }
+    }
+}
+
 private struct VeteranReadings: View {
+    @Environment(AppState.self) private var app
     let t: Telemetry
-    @State private var baseline: Double?
-    @State private var markedAt: Date?
     var body: some View {
         let angle = t.tiltReceived.flatMap { stamp -> Double? in
             guard (0...15).contains(Date().timeIntervalSince(stamp)) else { return nil }
@@ -854,26 +891,9 @@ private struct VeteranReadings: View {
             Divider()
             Label("Pédales · lecture seule", systemImage: "lock.fill").font(.subheadline.bold())
             LabeledContent("Inclinaison", value: angle.map { nf($0, 2) + "°" } ?? "En attente")
-            if t.firmwareCode == 504005 {
-                DisclosureGroup("Inclinaison · réglage ANG sur la Xeno") {
-                    VStack(alignment: .leading, spacing: 8) {
-                        Text("À l’arrêt, mémorise l’angle ici. Sur l’écran de la Xeno, utilise ANG pour l’inclinaison avant/arrière. CAL correspond au calibrage du gyroscope.")
-                        if let url = URL(string: "https://manuals.plus/m/e45ff714a1d194428d22dc32435b4135b95da9d4cc6bbb2ce96016b67403c556_optim.pdf#page=11") {
-                            Link("Voir les boutons dans le manuel Xeno (p. 11–12)", destination: url)
-                        }
-                        if let baseline, let markedAt {
-                            LabeledContent("Avant", value: nf(baseline, 2) + "°")
-                            if let stamp = t.tiltReceived, stamp > markedAt, let angle {
-                                LabeledContent("Dernière lecture", value: nf(angle, 2) + "°")
-                                LabeledContent("Variation", value: nf(angle - baseline, 2) + "°")
-                            } else { Text("En attente d’une nouvelle lecture…") }
-                        }
-                        Button(baseline == nil ? "Mémoriser l’angle actuel" : "Actualiser la référence") {
-                            baseline = angle
-                            markedAt = .now
-                        }.buttonStyle(.bordered).disabled(angle == nil || t.speed != 0)
-                    }.padding(.top, 6).font(.footnote)
-                }
+            if app.wheel.profile == .nosfet, let device = app.wheel.deviceID,
+               let reading = NosfetAngleReading(t, device: device, now: .now) {
+                NosfetAngleGuide(reading: reading).id(reading.storageKey)
             }
             if let mode = t.pedals { LabeledContent("Dureté", value: L("ped.\(mode.rawValue)")) }
             if let s = t.veteranSettings, (0...15).contains(Date().timeIntervalSince(s.received)) {
@@ -884,9 +904,55 @@ private struct VeteranReadings: View {
             }
             if let stamp = t.lateralReceived, (0...15).contains(Date().timeIntervalSince(stamp)),
                let cutoff = t.lateralCutoff { LabeledContent("Coupure latérale", value: "\(cutoff)°") }
+            if app.wheel.profile == .nosfet {
+                NosfetDetails(t: t)
+            }
             Text("Gyra ne sait pas encore envoyer ces réglages pour ce contrôleur. Utilise l’application constructeur pour les modifier.")
                 .font(.caption).foregroundStyle(Theme.fg2)
         }.font(.subheadline)
+    }
+}
+
+private struct NosfetDetails: View {
+    let t: Telemetry
+    private var settings: VeteranSettings? {
+        guard let value = t.veteranSettings, value.firmware == t.firmwareCode,
+              (0...15).contains(Date().timeIntervalSince(value.received)) else { return nil }
+        return value
+    }
+    var body: some View {
+        DisclosureGroup("Conduite et protections") {
+            VStack(spacing: 8) {
+                if let speed = t.controllerSpeedAlarm { LabeledContent("Alarme de vitesse", value: nf(speed, 1) + " km/h") }
+                if let speed = t.reportedLimit { LabeledContent("Limite signalée", value: nf(speed, 1) + " km/h") }
+                if let high = settings?.highSpeedMode { LabeledContent("Haute vitesse", value: high ? "Activée" : "Désactivée") }
+                if let transport = settings?.transport { LabeledContent("Transport", value: transport ? "Activé" : "Désactivé") }
+                if let pwm = settings?.pwmThreshold { LabeledContent("Marge au seuil PWM", value: "\(100 - pwm) %") }
+                Text("Seules les valeurs reçues de la roue sont affichées.").foregroundStyle(Theme.fg2)
+            }.font(.footnote).padding(.top, 8)
+        }
+        DisclosureGroup("Batterie et alimentation") {
+            VStack(spacing: 8) {
+                LabeledContent("Tension mesurée", value: nf(t.voltage, 2) + " V")
+                LabeledContent("Courant de phase", value: nf(t.phaseCurrent, 1) + " A")
+                if t.bms.isEmpty { Text("En attente des cellules…") }
+                else { PackComparison(t: t) }
+                NavigationLink { CellsView() } label: { Label("Détail des cellules", systemImage: "battery.75percent") }
+            }.font(.footnote).padding(.top, 8)
+        }
+        if t.speed == 0 {
+            DisclosureGroup("Réglages constructeur") {
+                VStack(alignment: .leading, spacing: 8) {
+                    Text("Les réglages avancés de conduite, les limites de charge, la correction de tension et le calibrage restent dans l’application NOSFET, selon le modèle.")
+                    if let url = URL(string: "https://apps.apple.com/app/id6754307336") {
+                        Link("NOSFET sur l’App Store", destination: url)
+                    }
+                    if let url = URL(string: "https://www.nosfet.com/support") {
+                        Link("Manuels et assistance NOSFET", destination: url)
+                    }
+                }.font(.footnote).padding(.top, 8)
+            }
+        }
     }
 }
 

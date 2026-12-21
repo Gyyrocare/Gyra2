@@ -67,6 +67,29 @@ struct VeteranWriteOptions {
     }
 }
 
+/// Keep angle references local to one peripheral and one firmware revision.
+struct NosfetAngleReading {
+    let model: String
+    let storageKey: String
+    let angle: Double?
+    let stamp: Date?
+    let canRecord: Bool
+
+    init?(_ t: Telemetry, device: UUID, now: Date) {
+        guard let code = t.firmwareCode, (501...504).contains(code / 1000),
+              let name = VeteranProtocol.identity(code)?.model, t.controllerModel == name else { return nil }
+        model = name
+        storageKey = "gyra.nosfet.angle." + device.uuidString + "." + String(code)
+        stamp = t.tiltReceived
+        if let date = t.tiltReceived, (0...15).contains(now.timeIntervalSince(date)),
+           let value = t.pedalTiltDegrees, (-8...8).contains(value) {
+            angle = value
+        } else { angle = nil }
+        canRecord = angle != nil && t.sampleReceived && t.voltage > 0 && t.speed == 0 &&
+            t.errorCode == nil && (0...1).contains(now.timeIntervalSince(t.timestamp))
+    }
+}
+
 enum VeteranChange: Equatable {
     case beeper(Int)
     case lamp(Bool)
