@@ -10,8 +10,7 @@ permissions:
 
 jobs:
   build:
-    # Mac Intel : les Mac Apple Silicon de GitHub sont saturés (« job was not acquired »).
-    runs-on: macos-15-intel
+    runs-on: macos-15
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
