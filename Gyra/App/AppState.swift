@@ -146,6 +146,33 @@ final class AppState: GyraIntentHandling {
     private(set) var weatherReport: WeatherReport?
     private(set) var rainSoon = false
     private(set) var helmetConnected = false
+    private(set) var helmetPolicy = HelmetAlertPolicy()
+    private var helmetUID = UserDefaults.standard.string(forKey: "helmet.x1.uid")
+
+    private var x1Output: AVAudioSessionPortDescription? {
+        AVAudioSession.sharedInstance().currentRoute.outputs.first {
+            [.bluetoothA2DP, .bluetoothHFP, .bluetoothLE].contains($0.portType)
+                && !$0.uid.isEmpty && HelmetAlertPolicy.matches($0.portName)
+        }
+    }
+
+    func refreshHelmet(pair: Bool = false) {
+        let output = x1Output
+        if pair, let output {
+            settings.workshop.allowHelmetUnlock = true
+            helmetUID = output.uid
+            UserDefaults.standard.set(output.uid, forKey: "helmet.x1.uid")
+        }
+        helmetConnected = output != nil && output?.uid == helmetUID
+    }
+
+    var helmetStatus: String {
+        if helmetUID == nil { return "Sélectionne le X1 Plus comme sortie audio Bluetooth puis associe-le." }
+        if !settings.workshop.allowHelmetUnlock { return "Alerte désactivée" }
+        if !wheel.physicalConnection { return "X1 Plus associé · en attente de roue" }
+        if helmetPolicy.pending { return "Changement en attente de 3 s à l’arrêt" }
+        return helmetConnected ? "X1 Plus actif · alertes habituelles" : "X1 Plus absent · alerte à 25 km/h"
+    }
     let monitor = RideMonitor()
     var overlay: Overlay?
     func pulse(_ category: String = "") {
@@ -300,6 +327,7 @@ final class AppState: GyraIntentHandling {
         wheel.onDisconnected = { [weak self] reason, stats in self?.disconnected(reason, stats: stats) }
         wheel.onSilence = { [weak self] date in
             guard let self, self.diagnostics.silence(at: date, stats: self.wheel.stats) else { return }
+            self.helmetPolicy = HelmetAlertPolicy()
             self.linkNotice("Mesures de la roue interrompues")
         }
         NotificationCenter.default.addObserver(forName: UIApplication.willTerminateNotification, object: nil, queue: .main) { [weak self] _ in
@@ -457,12 +485,22 @@ final class AppState: GyraIntentHandling {
                            percent: seriesConfirmed || t.reportedBatteryPercent != nil ? truePercent : nil,
                            range: rangeConfigured ? rangeKm : nil, series: seriesConfirmed ? wheel.cells : nil)
         }
-        helmetConnected = AVAudioSession.sharedInstance().currentRoute.outputs.contains { $0.portName.uppercased().contains("X1") }
+        refreshHelmet()
+        if wheel.physicalConnection && settings.workshop.allowHelmetUnlock {
+            let previous = helmetPolicy
+            let warn = helmetPolicy.update(source, connected: helmetConnected, now: .now)
+            if helmetPolicy.pending && !previous.pending && !helmetConnected {
+                announceThreshold("X1 Plus absent", "Alerte à 25 km/h au prochain arrêt. Aucun bridage matériel.")
+            } else if previous.normal != helmetPolicy.normal {
+                announceThreshold(helmetPolicy.normal ? "Alertes habituelles" : "Alerte à 25 km/h", "Aucun changement sur le contrôleur.")
+            }
+            if warn { announceThreshold("25 km/h · X1 Plus absent", "Ralentis. Gyra ne bride pas la roue.") }
+        } else { helmetPolicy = HelmetAlertPolicy() }
 
         // Bridage
         let zone = zones.zone(at: location.location, config: settings.workshop)
         if isLocked && wheel.state == .demo {
-            limiter.update(t: t, config: settings.workshop, helmetConnected: helmetConnected, reportsLimit: wheel.reportsLimit, zone: zone)
+            limiter.update(t: t, config: settings.workshop, reportsLimit: wheel.reportsLimit, zone: zone)
             limit = limiter.effectiveLimit
         } else {
             // Roue non bridée : aucune limite (0), sauf si le propriétaire s’en est fixé une lui-même.
@@ -1076,6 +1114,7 @@ final class AppState: GyraIntentHandling {
     // MARK: Connexion
 
     private func connected(_ d: WheelManager.Discovered, brand: WheelBrand) {
+        helmetPolicy = HelmetAlertPolicy()
         if currentWheel.id != d.id { stopRangeWatch() }
         tripCloser?.cancel(); tripCloser = nil
         if recorder.isRecording, recordingWheel != d.id || (lostAt.map { Date().timeIntervalSince($0) >= 90 } ?? false) {
@@ -1139,6 +1178,7 @@ final class AppState: GyraIntentHandling {
     }
 
     private func disconnected(_ reason: LinkEnd, stats: DecoderStats) {
+        helmetPolicy = HelmetAlertPolicy()
         if diagnostics.end(reason, stats: stats) { linkNotice("Connexion à la roue perdue") }
         nextPhoneCheck = .distantPast
         if enabledPhoneMonitor {

@@ -1515,3 +1515,42 @@ extension WheelManualAction {
         }
     }
 }
+
+/// Local alert only. Never changes the controller or workshop locks.
+struct HelmetAlertPolicy {
+    private(set) var normal = false
+    private(set) var pending = false
+    private var since: Date?
+    private var last: Date?
+    private var warned = false
+
+    static func matches(_ name: String) -> Bool {
+        name.uppercased().range(of: #"(^|[^A-Z0-9])X1[ _-]*PLUS($|[^A-Z0-9])"#, options: .regularExpression) != nil
+    }
+
+    mutating func update(_ t: Telemetry, connected: Bool, now: Date) -> Bool {
+        pending = connected != normal
+        guard t.sampleReceived, t.errorCode == nil, t.voltage > 0, t.speed.isFinite,
+              (0...1).contains(now.timeIntervalSince(t.timestamp)) else {
+            since = nil
+            return false
+        }
+        let gap = t.timestamp.timeIntervalSince(last ?? .distantPast)
+        if gap <= 0 || gap > 1 { since = nil }
+        last = t.timestamp
+        if pending && t.speed == 0 {
+            if since == nil { since = t.timestamp }
+            if let start = since, t.timestamp.timeIntervalSince(start) >= 3 {
+                normal = connected
+                pending = false
+                since = nil
+            }
+        } else { since = nil }
+        if abs(t.speed) < 23 || normal { warned = false }
+        if !normal && !warned && abs(t.speed) >= 25 {
+            warned = true
+            return true
+        }
+        return false
+    }
+}

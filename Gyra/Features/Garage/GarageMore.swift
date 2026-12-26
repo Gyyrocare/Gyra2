@@ -1,6 +1,8 @@
 import Charts
 import SwiftData
 import SwiftUI
+import AVFoundation
+import Combine
 
 // MARK: - Certificat de bridage
 
@@ -199,6 +201,22 @@ struct ContactEditor: View {
 
 // MARK: - Accessoires
 
+struct HelmetAlertOptions: View {
+    @Environment(AppState.self) private var app
+    var body: some View {
+        @Bindable var app = app
+        VStack(alignment: .leading, spacing: 10) {
+            Toggle("Alerte à 25 km/h sans X1 Plus", isOn: $app.settings.workshop.allowHelmetUnlock)
+            Text(app.helmetStatus).font(.subheadline)
+            Button("Associer le X1 Plus et activer l’alerte") { app.refreshHelmet(pair: true) }
+            Text("Toutes les roues · alerte uniquement. Gyra ne modifie pas la limite du contrôleur. Le changement attend 3 secondes à l’arrêt. Une autre sortie audio compte comme une absence.").font(.footnote)
+        }
+        .padding()
+        .onAppear { app.refreshHelmet() }
+        .onReceive(NotificationCenter.default.publisher(for: AVAudioSession.routeChangeNotification)) { _ in app.refreshHelmet() }
+    }
+}
+
 struct AccessoriesView: View {
     @Environment(AppState.self) private var app
     var body: some View {
@@ -224,6 +242,7 @@ struct SettingsView: View {
         return ScreenScroll {
             LargeTitle(title: L("set.alarms"))
             TripPreferences()
+            HelmetAlertOptions()
             VStack(spacing: 0) {
                 AlarmSlider(title: L("al.speed"), value: $app.settings.alarms.speed, range: 15...70, unit: "km/h")
                 AlarmSlider(title: L("al.pwm"), value: $app.settings.alarms.pwm, range: 60...90, unit: "%")

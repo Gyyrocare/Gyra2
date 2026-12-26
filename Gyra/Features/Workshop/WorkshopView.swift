@@ -27,7 +27,7 @@ struct WorkshopView: View {
 
             SectionHeader(title: L("ws.limits"))
             GroupedList {
-                ToggleRow(icon: "headphones", tone: .red, title: L("ws.x1"), subtitle: app.helmetConnected ? L("ws.x1on") : L("ws.x1off"), isOn: $app.settings.workshop.allowHelmetUnlock)
+                HelmetAlertOptions()
                 NavRow(icon: "map", tone: .red, title: L("br.zonesGps"), subtitle: L("ws.zonesB"), value: "\(ws.zones.count)") { ZoneEditorView() }
                 ListRow(icon: "figure.walk", tone: .violet, title: L("br.zones"), subtitle: L("ws.pedB", ["v": nf(ws.pedestrianSpeed)])) {
                     Stepper("", value: $app.settings.workshop.pedestrianSpeed, in: 5...15, step: 1).labelsHidden()

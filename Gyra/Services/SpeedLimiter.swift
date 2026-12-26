@@ -6,7 +6,6 @@ import Foundation
 /// - si la limite renvoyée par la roue dépasse la cible (DarknessBot, appli officielle, roue elle-même),
 ///   Gyra la remet dès que la vitesse passe sous 23 km/h, puis prévient et journalise ;
 /// - InMotion P6 ne renvoie pas sa limite : elle est réaffirmée toutes les 15 s ;
-/// - débridage seulement avec le casque X1 Plus connecté ET l’option atelier activée ;
 /// - calibrage GPS : la limite envoyée vise 25 km/h réels, jamais au-dessus de 25 ;
 /// - zones piétonnes / de rencontre et zones atelier : appliquées seulement quand on roule déjà assez lentement.
 @MainActor
@@ -33,7 +32,7 @@ final class SpeedLimiter {
     /// Limite visible par le pilote (celle de la zone si elle est appliquée).
     var effectiveLimit: Double { min(target, activeZone?.limit ?? target) }
 
-    func update(t: Telemetry, config: WorkshopConfig, helmetConnected: Bool, reportsLimit: Bool, zone: Zone?) {
+    func update(t: Telemetry, config: WorkshopConfig, reportsLimit: Bool, zone: Zone?) {
         target = min(25, config.maxSpeed)
 
         // Zones : annonce immédiate, bridage seulement une fois assez lent.
@@ -47,8 +46,6 @@ final class SpeedLimiter {
 
         let wanted = wheelLimit(for: effectiveLimit, calibration: config.gpsCalibration)
 
-        // Débridage atelier : uniquement casque connecté + option activée.
-        if config.allowHelmetUnlock && helmetConnected { return }
 
         if reportsLimit {
             // La roue met quelques instants à renvoyer une limite qu’on vient de lui envoyer.

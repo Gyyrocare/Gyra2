@@ -25,7 +25,7 @@ struct WorkshopConfig: Codable, Hashable {
     var maxSpeed: Double = 25                 // jamais au-dessus de 25 km/h sur la voie publique
     var pedestrianSpeed: Double = 10          // « allure du pas », réglable
     var gpsCalibration: Double = 1.0          // vitesse GPS / vitesse roue
-    var allowHelmetUnlock = false             // débridage avec casque X1 Plus connecté
+    var allowHelmetUnlock = false             // alerte locale sans X1 Plus (clé historique)
     var manualCells: Int? = nil
     var zones: [LimitZone] = []
 }

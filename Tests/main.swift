@@ -1683,3 +1683,43 @@ do {
     sample.controllerModel = "Aero"
     check(VeteranControl.lamp.blocked(sample, writes: short, now: s.received) == .identity, "Xeno wrong family")
 }
+
+do {
+    check(HelmetAlertPolicy.matches("Sena X1 Plus") && !HelmetAlertPolicy.matches("X10 Plus") && !HelmetAlertPolicy.matches("X1"), "Helmet identity")
+    var policy = HelmetAlertPolicy()
+    var sample = Telemetry()
+    sample.sampleReceived = true
+    sample.voltage = 110
+    let base = Date()
+    @discardableResult func tick(_ sec: Int, _ speed: Double, _ connected: Bool) -> Bool {
+        sample.timestamp = base.addingTimeInterval(Double(sec))
+        sample.speed = speed
+        return policy.update(sample, connected: connected, now: sample.timestamp)
+    }
+    check(tick(0, 25, false) && !tick(1, 26, false), "Helmet warning once")
+    for s in 2...5 { tick(s, 0, true) }
+    check(policy.normal && !tick(6, 32, false) && policy.pending, "Helmet loss while moving")
+    tick(7, 0, false)
+    tick(8, 1, false)
+    tick(9, 0, false)
+    tick(15, 0, false)
+    check(policy.normal, "Interrupted stop and telemetry gap")
+    tick(16, 0, true)
+    check(!policy.pending && policy.normal, "Helmet returns before stop")
+    for s in 17...20 { tick(s, 0, false) }
+    check(!policy.normal && tick(21, 25, false), "Helmet warning restored after stop")
+}
+
+do {
+    let now = Date()
+    var reading = Telemetry()
+    reading.voltage = 84
+    reading.timestamp = now
+    reading.sampleReceived = true
+    reading.speed = 26
+    for profile in BLEProfile.allCases {
+        var freshSession = HelmetAlertPolicy()
+        check(freshSession.update(reading, connected: false, now: now), "New session alert " + profile.rawValue)
+        check(!profile.permits(.setSpeedLimit(25)), "No unverified write " + profile.rawValue)
+    }
+}
