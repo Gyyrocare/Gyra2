@@ -1,0 +1,27 @@
+workflows:
+  gyra-ios:
+    name: Gyra iOS 114
+    instance_type: mac_mini_m2
+    max_build_duration: 45
+    environment:
+      xcode: latest
+    scripts:
+      - name: Tests Swift
+        script: |
+          bash tools/test-ble.sh
+      - name: Projet Xcode
+        script: |
+          set -e
+          export HOMEBREW_NO_AUTO_UPDATE=1
+          command -v xcodegen || brew install xcodegen
+          xcodegen generate
+      - name: IPA iPhone
+        script: |
+          set -eu
+          xcodebuild -project Gyra.xcodeproj -scheme Gyra -configuration Release -sdk iphoneos -destination 'generic/platform=iOS' -derivedDataPath build CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" CURRENT_PROJECT_VERSION=114 build
+          mkdir -p Payload
+          cp -R build/Build/Products/Release-iphoneos/Gyra.app Payload/
+          zip -qry Gyra.ipa Payload
+          unzip -tq Gyra.ipa
+    artifacts:
+      - Gyra.ipa
