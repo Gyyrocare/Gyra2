@@ -82,6 +82,8 @@ final class WheelManager: NSObject {
         notifyReady = false
         writeChar = nil
         notifyChar = nil
+        tiltbackMonitor = TiltbackMonitor()
+        helmetTilt = HelmetTiltback()
         legacySettings = nil
         vSettings = nil
         p6Settings = nil
@@ -214,6 +216,55 @@ final class WheelManager: NSObject {
 
     private(set) var lightingResult = ""
     private var stoppedSince: Date?
+    private(set) var tiltbackMonitor = TiltbackMonitor()
+
+    private(set) var helmetTilt = HelmetTiltback()
+
+    func resetHelmetTilt() { helmetTilt = HelmetTiltback() }
+
+    func applyHelmetTilt(helmet: Bool, stable: Bool) {
+        let now = Date()
+        if case .waiting(_, let sent) = helmetTilt.phase,
+           now.timeIntervalSince(sent) > 12 || telemetry.speed != 0 || stale { helmetTilt.interrupt() }
+        guard physicalConnection, profile == .veteran, brand == .leaperkim,
+              notifyReady, !pickerOpen, !stale, hasSample,
+              let id = controlIdentity, let stop = stoppedSince,
+              telemetry.speed == 0, telemetry.errorCode == nil, !telemetry.isCharging,
+              (0...0.5).contains(now.timeIntervalSince(telemetry.timestamp)),
+              let page = telemetry.veteranSettings, page.firmware == id.firmwareCode,
+              page.transport == false, let speed = page.stopSpeedKmh,
+              page.received.timeIntervalSince(stop) >= 3,
+              let reading = tiltbackMonitor.confirmed, reading.speed == Double(speed),
+              (0...0.5).contains(now.timeIntervalSince(reading.received)),
+              (0...3).contains(now.timeIntervalSince(page.received)) else { return }
+        if case .waiting = helmetTilt.phase {} else if !stable { return }
+        guard let target = helmetTilt.update(identity: id, value: speed, received: page.received,
+                                              helmet: helmet, now: now),
+              let data = HelmetTiltback.packet(target), !lightingBusy, queue.isEmpty, !writePending,
+              let p = peripheral, p.state == .connected, p.identifier == id.device,
+              let c = writeChar, c.uuid == BLEIDs.serialChar, notifyChar?.uuid == BLEIDs.serialChar,
+              let route = veteranWrites.route(bytes: data.count) else { return }
+        let type: CBCharacteristicWriteType = route == .direct ? .withoutResponse : .withResponse
+        guard type == .withResponse || p.canSendWriteWithoutResponse else { return }
+        helmetTilt.sent(target, at: now)
+        writeStart = now
+        writePending = type == .withResponse
+        session.wrote(at: writePending ? now : nil)
+        record(">", data)
+        p.writeValue(data, for: c, type: type)
+    }
+
+    private func observeTiltback() {
+        guard let profile, physicalConnection, hasSample, !stale,
+              telemetry.speed == 0, telemetry.errorCode == nil, telemetry.voltage > 0,
+              (0...1).contains(Date.now.timeIntervalSince(telemetry.timestamp)) else {
+            tiltbackMonitor = TiltbackMonitor()
+            return
+        }
+        let sample = TiltbackObservation.read(profile, telemetry, legacy: legacySettings,
+                                               p6: p6Settings, modern: vSettings)
+        tiltbackMonitor.record(sample, for: controlIdentity, stoppedSince: stoppedSince, now: .now)
+    }
     private var activeProposal: WheelProposal?
     private var lightingRequest: WheelManualAction? { activeProposal?.action }
     private var lightingQueuedAt = Date.distantPast
@@ -934,11 +985,12 @@ final class WheelManager: NSObject {
         if let snapshot = (proto as? InMotionV2Protocol)?.settings, snapshot != p6Settings {
             p6Settings = snapshot
         }
-        if !updated { checkLighting() }
+        if !updated { observeTiltback(); checkLighting() }
         if updated {
             guard t.advancesRide(from: telemetry) else {
                 telemetry = t
                 checkLighting()
+                observeTiltback()
                 if hasSample { onMetadata?(t) }
                 return
             }
@@ -957,6 +1009,7 @@ final class WheelManager: NSObject {
             }
             telemetry = t
             checkLighting()
+            observeTiltback()
             onTelemetry?(t)
         }
     }

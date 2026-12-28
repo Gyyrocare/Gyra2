@@ -1723,3 +1723,72 @@ do {
         check(!profile.permits(.setSpeedLimit(25)), "No unverified write " + profile.rawValue)
     }
 }
+
+do {
+    let now = Date()
+    let stop = now.addingTimeInterval(-5)
+    var sample = Telemetry()
+    sample.firmwareCode = 504005
+    sample.controllerModel = "Xeno"
+    sample.reportedLimit = 25
+    sample.controllerSpeedAlarm = 20
+    sample.limitReceived = now
+    let xeno = TiltbackObservation.read(.nosfet, sample)
+    check(xeno?.speed == 25 && TiltbackObservation.read(.veteran, sample) == nil, "Xeno profile and speed vs alarm")
+    check(TiltbackObservation.read(.ninebotLegacy, sample) == nil && TiltbackObservation.read(.vesc, sample) == nil, "No inferred tilt-back")
+    let id = WheelControlIdentity(device: UUID(), connection: UUID(), profile: .nosfet,
+                                  model: "Xeno", firmware: nil, firmwareCode: 504005)
+    var monitor = TiltbackMonitor()
+    for _ in 0..<4 { monitor.record(xeno, for: id, stoppedSince: stop, now: now) }
+    check(monitor.confirmed == nil, "Repeated cached status cannot confirm")
+    let later = now.addingTimeInterval(1)
+    let second = TiltbackObservation(speed: 25, received: later, variant: nil)
+    monitor.record(second, for: id, stoppedSince: stop, now: later)
+    check(monitor.confirmed == second, "Two stationary readings")
+    let key = monitor.referenceKey
+    check(key != nil, "Known Xeno reference")
+    for revision in [504005, 504006] {
+        let session = WheelControlIdentity(device: id.device, connection: UUID(), profile: .nosfet,
+                                           model: "Xeno", firmware: nil, firmwareCode: revision)
+        var fresh = TiltbackMonitor()
+        fresh.record(xeno, for: session, stoppedSince: stop, now: now)
+        fresh.record(second, for: session, stoppedSince: stop, now: later)
+        check((key == fresh.referenceKey) == (revision == 504005), "Reference follows device and firmware")
+    }
+    monitor.record(second, for: id, stoppedSince: nil, now: later)
+    check(monitor.confirmed == nil, "Motion clears reading")
+    monitor.record(xeno, for: id, stoppedSince: stop, now: now)
+    let other = WheelControlIdentity(device: UUID(), connection: UUID(), profile: .nosfet,
+                                     model: "Xeno", firmware: nil, firmwareCode: 504005)
+    monitor.record(second, for: other, stoppedSince: stop, now: later)
+    check(monitor.confirmed == nil, "Different wheel cannot confirm")
+    let changed = TiltbackObservation(speed: 30, received: later.addingTimeInterval(1), variant: nil)
+    monitor.record(changed, for: other, stoppedSince: stop, now: changed.received)
+    check(monitor.confirmed == nil, "Contradictory speed resets comparison")
+    monitor.record(changed, for: other, stoppedSince: stop, now: changed.received.addingTimeInterval(16))
+    check(monitor.confirmed == nil, "Expired settings rejected")
+}
+
+do {
+    let now = Date()
+    let lynx = WheelControlIdentity(device: UUID(), connection: UUID(), profile: .veteran,
+                                    model: "Lynx", firmware: nil, firmwareCode: 5001)
+    let xeno = WheelControlIdentity(device: UUID(), connection: UUID(), profile: .nosfet,
+                                    model: "Xeno", firmware: nil, firmwareCode: 504005)
+    var policy = HelmetTiltback()
+    check(policy.update(identity: xeno, value: 40, received: now, helmet: false, now: now) == nil, "No cross-brand command")
+    check(policy.update(identity: lynx, value: 20, received: now, helmet: false, now: now) == nil, "Never raise lower threshold")
+    check(policy.update(identity: lynx, value: 42, received: now, helmet: false, now: now) == 25, "Reduce tilt-back")
+    check(HelmetTiltback.packet(25) == Data([76,100,65,112,17,1,2,128,128,128,128,128,25,254,196,4,237]), "LeaperKim CRC fixture")
+    policy.sent(25, at: now)
+    let later = now.addingTimeInterval(1)
+    check(policy.update(identity: lynx, value: 25, received: later, helmet: true, now: later) == nil && policy.phase == .reduced, "Read before restore")
+    let next = later.addingTimeInterval(1)
+    check(policy.update(identity: lynx, value: 25, received: next, helmet: true, now: next) == 42, "Restore exact initial threshold")
+    policy.sent(42, at: next)
+    let done = next.addingTimeInterval(1)
+    check(policy.update(identity: lynx, value: 42, received: done, helmet: true, now: done) == nil && policy.phase == .idle, "Restoration confirmed")
+    policy.sent(25, at: done)
+    policy.interrupt()
+    check(policy.update(identity: lynx, value: 40, received: done, helmet: false, now: done) == nil && policy.phase == .failed, "Never retry after interruption")
+}

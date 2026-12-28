@@ -419,6 +419,7 @@ final class VeteranProtocol: WheelProtocol {
             t.firmwareCode = raw
             t.phaseCurrent = Double(f.s16be(16)) / (raw / 1000 >= 3 ? -10 : 10)
             t.temperature = Double(f.s16be(18)) / 100
+            t.limitReceived = total >= 51 && t.voltage > 0 ? notificationTime : nil
             let tiltback = f.u16be(26)
             t.reportedLimit = (1...1999).contains(tiltback) ? Double(tiltback) / 10 : nil
             // Byte 30 belongs to the identity, not to the pedal setting.
@@ -954,6 +955,7 @@ final class KingsongProtocol: WheelProtocol {
                     t.brightnessReceived = nil
                     t.speedAlarms = []
                     t.reportedLimit = nil
+                    t.limitReceived = nil
                     t.ksHeadlight = nil
                     t.decorationModes.removeAll()
                     t.ledPalette = nil
@@ -1043,6 +1045,7 @@ final class KingsongProtocol: WheelProtocol {
                       [4,6,8,10].allSatisfy({ f[$0] != 255 }) else { stats.rejected += 1; continue }
                 t.speedAlarms = [Int(f[4]), Int(f[6]), Int(f[8])]
                 alarms = (f[4], f[6], f[8])
+                t.limitReceived = now
                 t.reportedLimit = Double(f[10])
                 stats.decoded += 1; updated = true
             default: break
@@ -1552,5 +1555,143 @@ struct HelmetAlertPolicy {
             return true
         }
         return false
+    }
+}
+
+
+/// Passive controller observations. Neither an alarm nor a PWM threshold is a speed reading.
+struct TiltbackObservation: Equatable {
+    let speed: Double
+    let received: Date
+    let variant: Int?
+
+    static func read(_ profile: BLEProfile, _ t: Telemetry, legacy: InMotionV1Settings? = nil,
+                     p6: P6Settings? = nil, modern: InMotionVSettings? = nil) -> Self? {
+        let value: Double?
+        let time: Date?
+        var device: Int?
+        switch profile {
+        case .nosfet, .veteran:
+            guard let code = t.firmwareCode, code % 100 != 0,
+                  (profile == .nosfet ? 501...504 : 3...10).contains(code / 1000),
+                  let model = VeteranProtocol.identity(code)?.model, t.controllerModel == model else { return nil }
+            value = t.reportedLimit
+            time = t.limitReceived
+        case .kingsong:
+            guard t.speedAlarms.count == 3, t.controllerModel != nil else { return nil }
+            value = t.reportedLimit
+            time = t.limitReceived
+        case .gotway:
+            guard let page = t.begodeSettings, page.deviceType > 0,
+                  let speed = page.tiltbackSpeed, speed != 100 else { return nil }
+            value = Double(speed)
+            device = page.deviceType
+            time = page.received
+        case .inMotionV1:
+            value = legacy?.tiltback
+            time = legacy?.received
+        case .inMotionV2:
+            guard p6 == nil || modern == nil else { return nil }
+            value = p6?.tiltback ?? modern?.tiltback
+            time = p6?.received ?? modern?.received
+        case .ninebotLegacy, .vesc: return nil
+        }
+        guard let value, value > 0, value < 200, let time else { return nil }
+        return Self(speed: value, received: time, variant: device)
+    }
+}
+
+struct TiltbackMonitor {
+    private var identity: WheelControlIdentity?
+    // A reference is observational only. A connection ID changes at every reconnection.
+    var referenceKey: String? {
+        guard let wheel = identity, confirmed != nil, let model = wheel.model, !model.isEmpty else { return nil }
+        let revision: String
+        if let code = wheel.firmwareCode, code > 0 { revision = String(code) }
+        else if let version = wheel.firmware, !version.isEmpty, version != "0.0.0" { revision = version }
+        else { return nil }
+        let parts = [wheel.device.uuidString, wheel.profile.rawValue, model, revision,
+                     String(confirmed?.variant ?? 0)]
+        return "gyra.tiltback.reference." + parts.map { String($0.utf8.count) + ":" + $0 }.joined()
+    }
+    private var first: TiltbackObservation?
+    private(set) var confirmed: TiltbackObservation?
+
+    mutating func record(_ sample: TiltbackObservation?, for wheel: WheelControlIdentity?,
+                         stoppedSince: Date?, now: Date) {
+        guard let sample, let wheel, let stoppedSince,
+              sample.received.timeIntervalSince(stoppedSince) >= 3,
+              (0...15).contains(now.timeIntervalSince(sample.received)) else {
+            self = Self()
+            return
+        }
+        if identity != wheel || first?.variant != sample.variant || first?.speed != sample.speed ||
+            (first?.received ?? .distantPast) < stoppedSince ||
+            sample.received.timeIntervalSince(first?.received ?? .distantPast) > 15 ||
+            sample.received < (confirmed?.received ?? first?.received ?? .distantPast) {
+            identity = wheel
+            first = sample
+            confirmed = nil
+            return
+        }
+        if let prior = first, sample.received.timeIntervalSince(prior.received) >= 0.2 {
+            confirmed = sample
+            first = sample
+        }
+    }
+}
+
+
+/// Only a confirmed reduction in this connection may be reversed.
+struct HelmetTiltback {
+    enum Phase: Equatable {
+        case idle, waiting(Int, Date), reduced, failed
+    }
+    private(set) var phase: Phase = .idle
+    private var original: Int?
+    private var identity: WheelControlIdentity?
+    private var reducedAt: Date?
+
+    mutating func update(identity id: WheelControlIdentity, value: Int, received: Date,
+                         helmet: Bool, now: Date) -> Int? {
+        guard id.profile == .veteran, let code = id.firmwareCode,
+              (5...10).contains(code / 1000), code % 100 != 0,
+              let name = VeteranProtocol.identity(code)?.model, id.model == name,
+              (10...120).contains(value), (0...3).contains(now.timeIntervalSince(received))
+        else { return nil }
+        if identity != id { self = Self(); identity = id }
+        switch phase {
+        case .idle:
+            guard !helmet, value > 25 else { return nil }
+            original = value
+            return 25
+        case .waiting(let target, let sent):
+            guard now.timeIntervalSince(sent) <= 12 else { phase = .failed; return nil }
+            guard received > sent else { return nil }
+            if value == target {
+                if target == 25 { phase = .reduced; reducedAt = now }
+                else { self = Self() }
+            } else if value != (target == 25 ? original : 25) { phase = .failed }
+            return nil
+        case .reduced:
+            guard value == 25 else { phase = .failed; return nil }
+            guard helmet, let reducedAt, received > reducedAt else { return nil }
+            return original
+        case .failed: return nil
+        }
+    }
+
+    mutating func sent(_ target: Int, at: Date) { phase = .waiting(target, at) }
+
+    mutating func interrupt() {
+        if case .waiting = phase { phase = .failed }
+    }
+
+    static func packet(_ target: Int) -> Data? {
+        guard (25...120).contains(target) else { return nil }
+        var bytes: [UInt8] = [76, 100, 65, 112, 17, 1, 2, 128, 128, 128, 128, 128, UInt8(target)]
+        let crc = VeteranProtocol.crc32(bytes[...])
+        for shift in [24,16,8,0] { bytes.append(UInt8(truncatingIfNeeded: crc >> shift)) }
+        return Data(bytes)
     }
 }

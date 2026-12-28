@@ -208,8 +208,49 @@ struct HelmetAlertOptions: View {
         VStack(alignment: .leading, spacing: 10) {
             Toggle("Alerte à 25 km/h sans X1 Plus", isOn: $app.settings.workshop.allowHelmetUnlock)
             Text(app.helmetStatus).font(.subheadline)
+            if app.wheel.physicalConnection {
+                TimelineView(.periodic(from: .now, by: 1)) { context in
+                    let wheel = app.wheel
+                    if wheel.profile == .ninebotLegacy || wheel.profile == .vesc {
+                        Text("Ce protocole ne fournit pas de seuil de relevage à Gyra.")
+                    } else if !wheel.hasSample || wheel.stale ||
+                        !(-1...1).contains(context.date.timeIntervalSince(wheel.telemetry.timestamp)) {
+                        Text("Mesures de la roue en attente.")
+                    } else if wheel.telemetry.speed != 0 {
+                        Text("Lecture du seuil à l’arrêt.")
+                    } else if let reading = wheel.tiltbackMonitor.confirmed,
+                              (-1...15).contains(context.date.timeIntervalSince(reading.received)) {
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text("Relevage lu deux fois · " + nf(reading.speed, 2) + " km/h")
+                            if let reference = app.helmetReference, app.settings.workshop.allowHelmetUnlock {
+                                Text("Première valeur avec casque · " + nf(reference, 2) + " km/h")
+                            }
+                            if !app.helmetConnected && app.settings.workshop.allowHelmetUnlock && reading.speed > 25 {
+                                Text("Le seuil de la roue dépasse 25 km/h. Vérifie le réglage constructeur.")
+                                    .foregroundStyle(Theme.warn)
+                            }
+                        }
+                    } else {
+                        Text("Seuil non confirmé. Deux lectures identiques sont nécessaires après 3 s à l’arrêt.")
+                    }
+                }
+                .font(.footnote)
+            }
             Button("Associer le X1 Plus et activer l’alerte") { app.refreshHelmet(pair: true) }
-            Text("Toutes les roues · alerte uniquement. Gyra ne modifie pas la limite du contrôleur. Le changement attend 3 secondes à l’arrêt. Une autre sortie audio compte comme une absence.").font(.footnote)
+            if app.wheel.profile == .veteran {
+                Toggle("Relevage automatique LeaperKim · expérimental", isOn: $app.helmetAutomation)
+                    .disabled(!app.settings.workshop.allowHelmetUnlock || app.wheel.telemetry.speed != 0)
+                Text("Sur modèles compatibles, Gyra demande 25 km/h sans casque puis rétablit le seuil précédent dans la même connexion. Après coupure ou désactivation, vérifie le seuil sur la roue.").font(.footnote)
+                switch app.wheel.helmetTilt.phase {
+                case .waiting(let target, _): Text("Demande envoyée · " + String(target) + " km/h. En attente de relecture.")
+                case .reduced: Text("Relevage à 25 km/h relu sur la roue.")
+                case .failed: Text("Pas de confirmation. Vérifie le seuil sur la roue.").foregroundStyle(Theme.warn)
+                case .idle: Text("Aucune modification automatique en cours.")
+                }
+            } else {
+                Text("Alerte uniquement sur ce profil. Gyra ne modifie pas le seuil de la roue.").font(.footnote)
+            }
+            Text("Changement après 3 secondes à l’arrêt. Une autre sortie audio compte comme une absence.").font(.footnote)
         }
         .padding()
         .onAppear { app.refreshHelmet() }

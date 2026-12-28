@@ -147,6 +147,14 @@ final class AppState: GyraIntentHandling {
     private(set) var rainSoon = false
     private(set) var helmetConnected = false
     private(set) var helmetPolicy = HelmetAlertPolicy()
+    private(set) var helmetReference: Double?
+    private var helmetSince: Date?
+    var helmetAutomation = UserDefaults.standard.bool(forKey: "helmet.lk.auto") {
+        didSet {
+            UserDefaults.standard.set(helmetAutomation, forKey: "helmet.lk.auto")
+            if !helmetAutomation { wheel.resetHelmetTilt() }
+        }
+    }
     private var helmetUID = UserDefaults.standard.string(forKey: "helmet.x1.uid")
 
     private var x1Output: AVAudioSessionPortDescription? {
@@ -163,7 +171,9 @@ final class AppState: GyraIntentHandling {
             helmetUID = output.uid
             UserDefaults.standard.set(output.uid, forKey: "helmet.x1.uid")
         }
-        helmetConnected = output != nil && output?.uid == helmetUID
+        let active = output != nil && output?.uid == helmetUID
+        if active != helmetConnected || pair { helmetSince = active ? .now : nil }
+        helmetConnected = active
     }
 
     var helmetStatus: String {
@@ -490,15 +500,43 @@ final class AppState: GyraIntentHandling {
             let previous = helmetPolicy
             let warn = helmetPolicy.update(source, connected: helmetConnected, now: .now)
             if helmetPolicy.pending && !previous.pending && !helmetConnected {
-                announceThreshold("X1 Plus absent", "Alerte à 25 km/h au prochain arrêt. Aucun bridage matériel.")
+                announceThreshold("X1 Plus absent", "Alerte à 25 km/h au prochain arrêt. Vérifie le seuil de la roue.")
             } else if previous.normal != helmetPolicy.normal {
-                announceThreshold(helmetPolicy.normal ? "Alertes habituelles" : "Alerte à 25 km/h", "Aucun changement sur le contrôleur.")
+                announceThreshold(helmetPolicy.normal ? "Alertes habituelles" : "Alerte à 25 km/h", "Le seuil de la roue est affiché séparément.")
             }
-            if warn { announceThreshold("25 km/h · X1 Plus absent", "Ralentis. Gyra ne bride pas la roue.") }
+            if warn { announceThreshold("25 km/h · X1 Plus absent", "Ralentis. Le relevage ne garantit pas une vitesse maximale.") }
         } else { helmetPolicy = HelmetAlertPolicy() }
+        helmetReference = nil
+        if settings.workshop.allowHelmetUnlock, wheel.physicalConnection,
+           !wheel.stale, source.speed == 0, source.errorCode == nil, source.voltage > 0,
+           (0...1).contains(Date.now.timeIntervalSince(source.timestamp)),
+           let reading = wheel.tiltbackMonitor.confirmed, let key = wheel.tiltbackMonitor.referenceKey,
+           (0...15).contains(Date.now.timeIntervalSince(reading.received)) {
+            let storage = UserDefaults.standard
+            if storage.object(forKey: key) == nil, helmetConnected, helmetPolicy.normal, !helmetPolicy.pending,
+               let helmetSince, reading.received >= helmetSince {
+                storage.set(reading.speed, forKey: key)
+            }
+            let saved = storage.double(forKey: key)
+            if saved > 0 && saved < 200 { helmetReference = saved }
+        }
 
         // Bridage
         let zone = zones.zone(at: location.location, config: settings.workshop)
+        if helmetAutomation, settings.workshop.allowHelmetUnlock, helmetUID != nil,
+           !isLocked, personalLimit == nil, zone == nil, wheel.physicalConnection {
+            let previous = wheel.helmetTilt.phase
+            wheel.applyHelmetTilt(helmet: helmetConnected, stable: !helmetPolicy.pending && helmetPolicy.normal == helmetConnected)
+            if previous != wheel.helmetTilt.phase {
+                switch wheel.helmetTilt.phase {
+                case .failed: announceThreshold("Relevage non confirmé", "Vérifie le réglage constructeur à l’arrêt.")
+                case .reduced: toast(.cyan, "headphones", "Relevage à 25 km/h", "Seuil relu sur la roue.")
+                case .idle:
+                    if case .waiting = previous { toast(.cyan, "headphones", "Seuil rétabli", "Valeur initiale relue sur la roue.") }
+                case .waiting: break
+                }
+            }
+        } else { wheel.resetHelmetTilt() }
         if isLocked && wheel.state == .demo {
             limiter.update(t: t, config: settings.workshop, reportsLimit: wheel.reportsLimit, zone: zone)
             limit = limiter.effectiveLimit

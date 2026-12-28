@@ -290,6 +290,7 @@ struct Telemetry: Equatable {
     var pwm: Double = 0                // 0…100 %
     var tripDistance: Double = 0       // km depuis l’allumage
     var totalDistance: Double = 0      // km compteur
+    var limitReceived: Date?
     var reportedLimit: Double?         // km/h, si la roue la renvoie
     var bms: [Int: [Double]] = [:]
     var cellDates: [Int: Date] = [:]
