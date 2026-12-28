@@ -1788,6 +1788,7 @@ do {
     policy.sent(42, at: next)
     let done = next.addingTimeInterval(1)
     check(policy.update(identity: lynx, value: 42, received: done, helmet: true, now: done) == nil && policy.phase == .idle, "Restoration confirmed")
+    check(policy.update(identity: lynx, value: 42, received: done, helmet: false, now: done) == 25, "New reduction before interruption")
     policy.sent(25, at: done)
     policy.interrupt()
     check(policy.update(identity: lynx, value: 40, received: done, helmet: false, now: done) == nil && policy.phase == .failed, "Never retry after interruption")

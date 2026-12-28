@@ -1670,7 +1670,7 @@ struct HelmetTiltback {
             guard received > sent else { return nil }
             if value == target {
                 if target == 25 { phase = .reduced; reducedAt = now }
-                else { self = Self() }
+                else { phase = .idle; original = nil; reducedAt = nil }
             } else if target == 25 ? (original != value) : (value != 25) { phase = .failed }
             return nil
         case .reduced:
